@@ -24,12 +24,14 @@ export interface GenerationFieldRow {
   value: FieldValue | null;
   unit_id: UnitId | null;
   current_version_id: FieldVersionId | null;
+  /** Required-for-generation flag — an empty required field becomes a placeholder (G2.7). */
+  required: boolean;
   owner: 'product' | 'component';
   component_id: ComponentId | null;
   component_name: string | null;
 }
 
-const COLUMNS = 'id, name, category, type, value, unit_id, current_version_id';
+const COLUMNS = 'id, name, category, type, value, unit_id, current_version_id, required';
 
 export async function loadGenerationFields(
   client: SupabaseClient,
@@ -50,6 +52,7 @@ export async function loadGenerationFields(
     value: (row.value as FieldValue | null) ?? null,
     unit_id: (row.unit_id as UnitId | null) ?? null,
     current_version_id: (row.current_version_id as FieldVersionId | null) ?? null,
+    required: Boolean(row.required),
     owner: 'product',
     component_id: null,
     component_name: null,
@@ -86,6 +89,7 @@ export async function loadGenerationFields(
       value: (row.value as FieldValue | null) ?? null,
       unit_id: (row.unit_id as UnitId | null) ?? null,
       current_version_id: (row.current_version_id as FieldVersionId | null) ?? null,
+      required: Boolean(row.required),
       owner: 'component',
       component_id: row.component_id as ComponentId,
       component_name: nameById.get(row.component_id as string) ?? null,

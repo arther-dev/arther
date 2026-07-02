@@ -26,6 +26,7 @@ import {
   blockAnchorLabel,
   canManageDocumentLifecycle,
   isBlockVisibleForVariant,
+  isUuid,
   parseDocumentAccess,
   parseDocumentAllowlist,
   summarizeBriefStaleness,
@@ -45,8 +46,6 @@ import { SnippetEmbedsPanel } from './SnippetEmbedsPanel';
 import { ApprovalPanel, type PanelRole } from './ApprovalPanel';
 import { VariantPublishPanel } from './VariantPublishPanel';
 import { MergeConflictsPanel, type MergeConflictView } from './MergeConflictsPanel';
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * G4.4 — read-only document view: load the working revision's block tree (G3)
@@ -92,7 +91,7 @@ export default async function DocumentPage({
   }
 
   // F8.5: a malformed id degrades to "not found", never a 500.
-  const tree = UUID_RE.test(id) ? await loadDocumentTree(supabase, id as DocumentId) : null;
+  const tree = isUuid(id) ? await loadDocumentTree(supabase, id as DocumentId) : null;
   if (!tree) {
     return (
       <AppShell>
@@ -123,6 +122,13 @@ export default async function DocumentPage({
   const state = tree.revision.state;
   const isDraft = state === 'draft';
 
+  // The member list serves both the review summary (below) and the @mention
+  // picker (C2.5) — one query, shared through the promise.
+  const membersPromise =
+    user || state === 'review' || state === 'draft'
+      ? listMembers(supabase, workspace.id)
+      : Promise.resolve([]);
+
   // C1 — reviewer status (in Review) and the rejection banner (back in Draft).
   let panelRoles: PanelRole[] = [];
   let reviewCounts = { approvedCount: 0, requiredCount: 0 };
@@ -132,7 +138,7 @@ export default async function DocumentPage({
     const [roles, records, members] = await Promise.all([
       listApprovalRoles(supabase, tree.document.document_type_id),
       listApprovalRecords(supabase, tree.revision.id),
-      listMembers(supabase, workspace.id),
+      membersPromise,
     ]);
     const memberName = new Map(members.map((m) => [m.id, m.name ?? m.email]));
     const userName = new Map(members.map((m) => [m.user_id, m.name ?? m.email]));
@@ -173,10 +179,49 @@ export default async function DocumentPage({
     }
   }
 
-  // C4 — the live published snapshot for the version indicator; C4.6 — portal
-  // visibility (live vs. unpublished/archived), decoupled from the state machine.
-  const snapshots =
-    state === 'published' ? await listSnapshotsForDocument(supabase, tree.document.id) : [];
+  // One batch for the independent reads (each keys off the already-loaded tree /
+  // state alone): C4 snapshots, A.5 consumption, C2 comment threads, C2.5
+  // members, spec + brief staleness, R.3 snippet embeds, R.7 variants, V.6
+  // merge conflicts.
+  const [
+    snapshots,
+    consumption,
+    commentThreads,
+    members,
+    staleRefs,
+    briefStaleRefs,
+    snippetEmbeds,
+    variants,
+    openConflicts,
+  ] = await Promise.all([
+    // C4 — the live published snapshot for the version indicator; C4.6 — portal
+    // visibility (live vs. unpublished/archived), decoupled from the state machine.
+    state === 'published' ? listSnapshotsForDocument(supabase, tree.document.id) : [],
+    // A.5 — portal consumption for a published document (views/visitors/downloads),
+    // a SQL aggregate over the C9.6 events; RLS scopes it to this workspace.
+    state === 'published' ? getDocumentConsumption(supabase, tree.document.id) : null,
+    // C2 — block-anchored comment threads for the current revision (all members).
+    user ? listCommentThreads(supabase, tree.revision.id) : [],
+    membersPromise,
+    listStaleReferencesForDocument(supabase, tree.document.id),
+    listStaleBriefReferencesForDocument(supabase, tree.document.id),
+    // R.3 — snippet embeds in this document, for the owner's override panel. Only
+    // the document owner (or a workspace admin) can override embeds, so skip the
+    // query for everyone else and for documents with no embeds.
+    canManage && tree.blocks.some((b) => b.content.type === 'snippet')
+      ? listDocumentSnippetEmbeds(supabase, tree.document.id)
+      : [],
+    // R.7 — a variant shares the base product's document; "preview as variant"
+    // resolves every spec token (including those inside embedded snippets) against
+    // the variant's resolved spec (§3.6). The product's variants drive the picker.
+    listVariants(supabase, tree.document.product_id),
+    // V.6 — open merge conflicts from variant generation, resolved to renderable
+    // per-variant versions below. Shown to editors.
+    roleAllows(workspace.role, 'doc.write')
+      ? listMergeConflicts(supabase, tree.document.id, { status: 'open' })
+      : [],
+  ]);
+
   // V.9 — base portal visibility is the no-variant publication line; a variant's
   // snapshot must never stand in for the base.
   const baseSnapshots = snapshots.filter((s) => s.variant_id == null);
@@ -198,17 +243,22 @@ export default async function DocumentPage({
   // issued magic links (for the owner's revocation UI, C7.4).
   const accessMode = snapshot ? parseDocumentAccess(snapshot.access_config) : 'public';
   const accessAllowlist = parseDocumentAllowlist(snapshot?.access_config);
-  // A.5 — portal consumption for a published document (views/visitors/downloads),
-  // a SQL aggregate over the C9.6 events; RLS scopes it to this workspace.
-  const consumption =
-    state === 'published' ? await getDocumentConsumption(supabase, tree.document.id) : null;
-  const magicLinks =
-    canManage && portalVisibility === 'live'
-      ? await listDocumentMagicLinks(supabase, tree.document.id)
-      : [];
+  const stale = summarizeStaleness(staleRefs);
+  const briefStale = summarizeBriefStaleness(briefStaleRefs);
 
-  // C2 — block-anchored comment threads for the current revision (all members).
-  const commentThreads = user ? await listCommentThreads(supabase, tree.revision.id) : [];
+  // The two reads gated on the batch above (portal visibility / staleness),
+  // independent of each other: C7.4 magic links and V.7 variant staleness (a
+  // base change skips variants that pin the field or dropped its component —
+  // drives the "Stale in: …" detail + preview suppression).
+  const [magicLinks, variantStaleness] = await Promise.all([
+    canManage && portalVisibility === 'live'
+      ? listDocumentMagicLinks(supabase, tree.document.id)
+      : [],
+    stale.fieldCount > 0
+      ? loadDocumentVariantStaleness(supabase, tree.document.id, tree.document.product_id)
+      : null,
+  ]);
+
   const blockOptions = tree.blocks.map((b) => ({
     id: b.id,
     label: blockAnchorLabel(b.display_order, b.content.type),
@@ -216,45 +266,14 @@ export default async function DocumentPage({
   }));
   // C2.5 — workspace members for the @mention picker (resolve to members only).
   const mentionMembers = user
-    ? (await listMembers(supabase, workspace.id)).map((m) => ({
+    ? members.map((m) => ({
         userId: m.user_id,
         name: m.name ?? m.email,
       }))
     : [];
 
-  const stale = summarizeStaleness(await listStaleReferencesForDocument(supabase, tree.document.id));
-  const briefStale = summarizeBriefStaleness(
-    await listStaleBriefReferencesForDocument(supabase, tree.document.id),
-  );
-  // V.7 — which variants are stale (a base change skips variants that pin the field
-  // or dropped its component). Drives the "Stale in: …" detail + preview suppression.
-  const variantStaleness =
-    stale.fieldCount > 0
-      ? await loadDocumentVariantStaleness(supabase, tree.document.id, tree.document.product_id)
-      : null;
-
-  // R.3 — snippet embeds in this document, for the owner's override panel. Only
-  // the document owner (or a workspace admin) can override embeds, so skip the
-  // query for everyone else and for documents with no embeds.
-  const snippetEmbeds =
-    canManage && tree.blocks.some((b) => b.content.type === 'snippet')
-      ? await listDocumentSnippetEmbeds(supabase, tree.document.id)
-      : [];
-
-  // R.7 — a variant shares the base product's document; "preview as variant"
-  // resolves every spec token (including those inside embedded snippets) against
-  // the variant's resolved spec (§3.6). The product's variants drive the picker.
-  const variants = await listVariants(supabase, tree.document.product_id);
-
-  // V.6 — open merge conflicts from variant generation, resolved to renderable
-  // per-variant versions (block content + variant name from the already-loaded tree
-  // + variants). Shown to editors below.
   const variantNameById = new Map(variants.map((v) => [v.id as string, v.name]));
   const blockContentById = new Map(tree.blocks.map((b) => [b.id as string, b.content]));
-  const openConflicts =
-    roleAllows(workspace.role, 'doc.write')
-      ? await listMergeConflicts(supabase, tree.document.id, { status: 'open' })
-      : [];
   const mergeConflictViews: MergeConflictView[] = openConflicts.map((c) => ({
     id: c.id,
     sectionName: c.sectionName,

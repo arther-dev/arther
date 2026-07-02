@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BRIEF_FRAGMENTS } from './brief';
 import { requiredText, optionalText, TEXT_LIMITS } from './text';
 
 /**
@@ -53,15 +54,13 @@ export const blockTypeSchema = z.enum(BLOCK_TYPES);
 /**
  * The standard Product Brief fragment keys (generator spec §3.2). Brief keys
  * are free text — a section may reference workspace-specific keys — but these
- * are the suggested set the editor offers and the built-ins ship with.
+ * are the suggested set the editor offers and the built-ins ship with. Derived
+ * from the canonical fragment list (brief.ts), whose first five entries are the
+ * standard narrative keys.
  */
-export const STANDARD_BRIEF_FRAGMENT_KEYS = [
-  'overview',
-  'target_applications',
-  'key_differentiators',
-  'regulatory_context',
-  'compatibility_notes',
-] as const;
+export const STANDARD_BRIEF_FRAGMENT_KEYS: readonly string[] = BRIEF_FRAGMENTS.slice(0, 5).map(
+  (f) => f.key,
+);
 
 /** A single free-text token used as a category tag or brief-fragment key. */
 const tokenSchema = z

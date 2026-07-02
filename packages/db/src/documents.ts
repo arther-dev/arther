@@ -118,16 +118,6 @@ export interface BlockSpecReferenceRow {
   reference_type: BlockReferenceType;
 }
 
-/** A reference whose anchored version is no longer the field's current one. */
-export interface StaleSpecReference {
-  referenceId: BlockSpecReferenceId;
-  blockId: BlockId;
-  documentId: DocumentId;
-  fieldId: SpecFieldId;
-  referencedVersionId: FieldVersionId;
-  currentVersionId: FieldVersionId;
-}
-
 // --- Documents & revisions (G3.1) --------------------------------------------
 
 /** Create a document and its first (draft) revision, wiring the current pointer. */
@@ -306,6 +296,24 @@ export async function loadRevisionBlocks(
   return (data ?? []) as BlockRow[];
 }
 
+/**
+ * A revision's top-level block ids in display order — the narrow read for
+ * order-only work (insert placement, post-commit index → id mapping) where
+ * loading every block's content JSONB would be waste.
+ */
+export async function listRevisionBlockIds(
+  client: SupabaseClient,
+  revisionId: DocumentRevisionId,
+): Promise<BlockId[]> {
+  const { data, error } = await client
+    .from('blocks')
+    .select('id')
+    .eq('revision_id', revisionId)
+    .order('display_order', { ascending: true });
+  if (error) throw new Error(`listRevisionBlockIds: ${error.message}`);
+  return ((data ?? []) as Array<{ id: BlockId }>).map((r) => r.id);
+}
+
 export async function updateBlock(
   client: SupabaseClient,
   blockId: BlockId,
@@ -407,19 +415,59 @@ export async function deleteBlock(client: SupabaseClient, blockId: BlockId): Pro
   if (error) throw new Error(`deleteBlock: ${error.message}`);
 }
 
+/**
+ * G4.6 — delete a batch of blocks from one revision in a single statement
+ * (an N-block selection is one DELETE, not N), orphaning all their open
+ * comment threads in one call first (C2.3, like `deleteBlock`).
+ */
+export async function deleteBlocks(
+  client: SupabaseClient,
+  revisionId: DocumentRevisionId,
+  blockIds: BlockId[],
+): Promise<void> {
+  if (blockIds.length === 0) return;
+  await orphanBlockThreads(client, blockIds, null);
+  const { error } = await client
+    .from('blocks')
+    .delete()
+    .eq('revision_id', revisionId)
+    .in('id', blockIds);
+  if (error) throw new Error(`deleteBlocks: ${error.message}`);
+}
+
 /** Rewrite `display_order` to the given block order (0-based) — the reorder spine (G4.6). */
 export async function reorderBlocks(
   client: SupabaseClient,
   orderedBlockIds: BlockId[],
   userId: UserId,
 ): Promise<void> {
-  for (let i = 0; i < orderedBlockIds.length; i += 1) {
-    const { error } = await client
-      .from('blocks')
-      .update({ display_order: i, last_edited_by: userId, last_edited_at: new Date().toISOString() })
-      .eq('id', orderedBlockIds[i]!);
-    if (error) throw new Error(`reorderBlocks: ${error.message}`);
-  }
+  if (orderedBlockIds.length === 0) return;
+  const { data, error } = await client
+    .from('blocks')
+    .select('id, display_order')
+    .in('id', orderedBlockIds);
+  if (error) throw new Error(`reorderBlocks: ${error.message}`);
+  const orderById = new Map(
+    ((data ?? []) as Array<{ id: string; display_order: number }>).map((r) => [r.id, r.display_order]),
+  );
+
+  // Write only the rows whose position actually changes — a single drag is a
+  // handful of updates, not one per block — and run them in parallel (the
+  // moveSpecFieldOrder pattern).
+  const now = new Date().toISOString();
+  const updates = orderedBlockIds
+    .map((id, i) => ({ id, i }))
+    .filter(({ id, i }) => orderById.get(id) !== i)
+    .map(({ id, i }) =>
+      client
+        .from('blocks')
+        .update({ display_order: i, last_edited_by: userId, last_edited_at: now })
+        .eq('id', id)
+        .then(({ error: upErr }) => {
+          if (upErr) throw new Error(`reorderBlocks: ${upErr.message}`);
+        }),
+    );
+  await Promise.all(updates);
 }
 
 // --- Reference tables (G3.3) --------------------------------------------------
@@ -460,51 +508,66 @@ export async function addSpecReference(
   return data.id as BlockSpecReferenceId;
 }
 
-export async function addBriefReference(
-  client: SupabaseClient,
-  input: {
-    workspaceId: WorkspaceId;
-    documentId: DocumentId;
-    blockId: BlockId;
-    briefId: ProductBriefId;
-    fragmentKey: string;
-    contentSnapshot?: string;
-  },
-): Promise<BlockBriefReferenceId> {
+export interface BriefReferenceInput {
+  workspaceId: WorkspaceId;
+  documentId: DocumentId;
+  blockId: BlockId;
+  briefId: ProductBriefId;
+  fragmentKey: string;
+  contentSnapshot?: string;
+}
+
+function briefReferenceRow(input: BriefReferenceInput) {
   const ref = blockBriefReferenceInputSchema.parse({
     blockId: input.blockId,
     briefId: input.briefId,
     fragmentKey: input.fragmentKey,
     contentSnapshot: input.contentSnapshot,
   });
+  return {
+    workspace_id: input.workspaceId,
+    document_id: input.documentId,
+    block_id: ref.blockId,
+    brief_id: ref.briefId,
+    fragment_key: ref.fragmentKey,
+    content_snapshot: ref.contentSnapshot ?? null,
+  };
+}
+
+export async function addBriefReference(
+  client: SupabaseClient,
+  input: BriefReferenceInput,
+): Promise<BlockBriefReferenceId> {
   const { data, error } = await client
     .from('block_brief_references')
-    .insert({
-      workspace_id: input.workspaceId,
-      document_id: input.documentId,
-      block_id: ref.blockId,
-      brief_id: ref.briefId,
-      fragment_key: ref.fragmentKey,
-      content_snapshot: ref.contentSnapshot ?? null,
-    })
+    .insert(briefReferenceRow(input))
     .select('id')
     .single();
   if (error) throw new Error(`addBriefReference: ${error.message}`);
   return data.id as BlockBriefReferenceId;
 }
 
-export async function addPlaceholderReference(
+/** Bulk variant of `addBriefReference` — a generation's references land in one insert. */
+export async function addBriefReferences(
   client: SupabaseClient,
-  input: {
-    workspaceId: WorkspaceId;
-    documentId: DocumentId;
-    blockId: BlockId;
-    entityType: BriefEntityType;
-    entityId: string;
-    fragmentKey: string;
-    sectionName?: string;
-  },
-): Promise<PlaceholderBriefReferenceId> {
+  inputs: BriefReferenceInput[],
+): Promise<void> {
+  if (inputs.length === 0) return;
+  const { error } = await client.from('block_brief_references').insert(inputs.map(briefReferenceRow));
+  if (error) throw new Error(`addBriefReferences: ${error.message}`);
+}
+
+export interface PlaceholderReferenceInput {
+  workspaceId: WorkspaceId;
+  documentId: DocumentId;
+  blockId: BlockId;
+  entityType: BriefEntityType;
+  entityId: string;
+  fragmentKey: string;
+  sectionName?: string;
+}
+
+function placeholderReferenceRow(input: PlaceholderReferenceInput) {
   const ref = placeholderBriefReferenceInputSchema.parse({
     blockId: input.blockId,
     entityType: input.entityType,
@@ -512,21 +575,40 @@ export async function addPlaceholderReference(
     fragmentKey: input.fragmentKey,
     sectionName: input.sectionName,
   });
+  return {
+    workspace_id: input.workspaceId,
+    document_id: input.documentId,
+    block_id: ref.blockId,
+    entity_type: ref.entityType,
+    entity_id: ref.entityId,
+    fragment_key: ref.fragmentKey,
+    section_name: ref.sectionName ?? null,
+  };
+}
+
+export async function addPlaceholderReference(
+  client: SupabaseClient,
+  input: PlaceholderReferenceInput,
+): Promise<PlaceholderBriefReferenceId> {
   const { data, error } = await client
     .from('placeholder_brief_references')
-    .insert({
-      workspace_id: input.workspaceId,
-      document_id: input.documentId,
-      block_id: ref.blockId,
-      entity_type: ref.entityType,
-      entity_id: ref.entityId,
-      fragment_key: ref.fragmentKey,
-      section_name: ref.sectionName ?? null,
-    })
+    .insert(placeholderReferenceRow(input))
     .select('id')
     .single();
   if (error) throw new Error(`addPlaceholderReference: ${error.message}`);
   return data.id as PlaceholderBriefReferenceId;
+}
+
+/** Bulk variant of `addPlaceholderReference` — a generation's placeholders land in one insert. */
+export async function addPlaceholderReferences(
+  client: SupabaseClient,
+  inputs: PlaceholderReferenceInput[],
+): Promise<void> {
+  if (inputs.length === 0) return;
+  const { error } = await client
+    .from('placeholder_brief_references')
+    .insert(inputs.map(placeholderReferenceRow));
+  if (error) throw new Error(`addPlaceholderReferences: ${error.message}`);
 }
 
 export async function listSpecReferences(
@@ -541,7 +623,7 @@ export async function listSpecReferences(
   return (data ?? []) as BlockSpecReferenceRow[];
 }
 
-// --- Round-trip read & staleness ---------------------------------------------
+// --- Round-trip read -----------------------------------------------------------
 
 export interface DocumentTree {
   document: DocumentRow;
@@ -572,47 +654,4 @@ export async function loadDocumentTree(
     listSpecReferences(client, documentId),
   ]);
   return { document, revision, blocks, specReferences };
-}
-
-/**
- * Spec references whose anchored version is no longer the field's current one —
- * the staleness join (`field_version_id <> spec_fields.current_version_id`).
- * The full two-speed detection/propagation is G6.1; this is the foundational
- * read the acceptance ("the staleness join returns affected blocks") rests on.
- */
-export async function listStaleSpecReferences(
-  client: SupabaseClient,
-  scope: { workspaceId: WorkspaceId; documentId?: DocumentId },
-): Promise<StaleSpecReference[]> {
-  let query = client
-    .from('block_spec_references')
-    .select('id, block_id, document_id, field_id, field_version_id, spec_fields!inner(current_version_id)')
-    .eq('workspace_id', scope.workspaceId);
-  if (scope.documentId) query = query.eq('document_id', scope.documentId);
-  const { data, error } = await query;
-  if (error) throw new Error(`listStaleSpecReferences: ${error.message}`);
-
-  const stale: StaleSpecReference[] = [];
-  for (const row of (data ?? []) as Array<{
-    id: string;
-    block_id: string;
-    document_id: string;
-    field_id: string;
-    field_version_id: string;
-    spec_fields: { current_version_id: string | null } | { current_version_id: string | null }[];
-  }>) {
-    const field = Array.isArray(row.spec_fields) ? row.spec_fields[0] : row.spec_fields;
-    const current = field?.current_version_id ?? null;
-    if (current && current !== row.field_version_id) {
-      stale.push({
-        referenceId: row.id as BlockSpecReferenceId,
-        blockId: row.block_id as BlockId,
-        documentId: row.document_id as DocumentId,
-        fieldId: row.field_id as SpecFieldId,
-        referencedVersionId: row.field_version_id as FieldVersionId,
-        currentVersionId: current as FieldVersionId,
-      });
-    }
-  }
-  return stale;
 }

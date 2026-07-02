@@ -26,11 +26,13 @@ function mapRow(r: Record<string, unknown>): ActionItemRow {
 /**
  * The current user's action queue. `dai_read` RLS already scopes rows to the
  * caller's workspaces; the `assigned_to` filter makes the queue personal. Pending
- * only, unless `includeResolved` (the "Show resolved" toggle).
+ * only, unless `includeResolved` (the "Show resolved" toggle). Bounded (newest
+ * first, over `dai_assignee_idx`) so a long-lived queue can't grow the read
+ * without limit.
  */
 export async function listActionItems(
   client: SupabaseClient,
-  opts: { includeResolved?: boolean } = {},
+  opts: { includeResolved?: boolean; limit?: number } = {},
 ): Promise<ActionItemRow[]> {
   const {
     data: { user },
@@ -40,11 +42,12 @@ export async function listActionItems(
   let query = client
     .from('dashboard_action_items')
     .select('id, type, title, context, document_id, reference_id, status, created_at')
-    .eq('assigned_to', user.id)
-    .order('created_at', { ascending: false });
+    .eq('assigned_to', user.id);
   if (!opts.includeResolved) query = query.eq('status', 'pending');
 
-  const { data, error } = await query;
+  const { data, error } = await query
+    .order('created_at', { ascending: false })
+    .limit(opts.limit ?? 100);
   if (error) throw new Error(`listActionItems: ${error.message}`);
   return (data ?? []).map(mapRow);
 }

@@ -8,37 +8,38 @@ import {
   buildSectionPrompt,
   createAiGateway,
   generateDocument,
-  type PromptField,
-  type ResolverEntry,
+  mapGenerationContext,
+  unitSymbolMap,
   type SectionPlan,
 } from '@arther/ai-gateway';
 import {
-  addBriefReference,
-  addPlaceholderReference,
+  addBriefReferences,
+  addPlaceholderReferences,
   commitGeneration,
   createGenerationRun,
   createServiceClient,
   getBrandProfile,
+  getDocument,
   getDocumentType,
   getEntityBrief,
   getGenerationRun,
+  listRevisionBlockIds,
   listUnits,
-  loadDocumentTree,
   loadGenerationFields,
   recordAnalyticsEvent,
   setGenerationRunStatus,
   setGenerationSectionStatus,
+  type BriefReferenceInput,
   type DocumentTypeDetail,
   type GenerationRunSectionRow,
+  type PlaceholderReferenceInput,
 } from '@arther/db';
 import {
-  formatFieldValue,
+  isUuid,
   type BrandProfileId,
   type DocumentTypeId,
   type GenerationRunId,
   type GenerationRunSectionId,
-  type GenerationRunStatus,
-  type GenerationSectionStatus,
   type ProductId,
   type UserId,
   type WorkspaceId,
@@ -47,18 +48,10 @@ import type { GenerateVariantsPayload } from '@arther/jobs';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { authorizeAction } from '../../../../lib/authorize';
 import { getSupabaseServer } from '../../../../lib/supabase/server';
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { toRunStatusView, type RunStatusView } from './run-status';
 
 export interface GenerateFormState {
   error?: string;
-}
-
-export interface RunStatusView {
-  status: GenerationRunStatus;
-  error: string | null;
-  documentId: string | null;
-  sections: { id: string; name: string; status: GenerationSectionStatus; error: string | null }[];
 }
 
 /**
@@ -74,17 +67,7 @@ export async function getRunStatusAction(runId: string): Promise<RunStatusView |
   if (!supabase) return null;
   const runData = await getGenerationRun(supabase, runId as GenerationRunId);
   if (!runData) return null;
-  return {
-    status: runData.run.status,
-    error: runData.run.error ?? null,
-    documentId: runData.run.document_id ?? null,
-    sections: runData.sections.map((s) => ({
-      id: s.id,
-      name: s.name,
-      status: s.status,
-      error: s.error ?? null,
-    })),
-  };
+  return toRunStatusView(runData);
 }
 
 const schema = z.object({
@@ -157,7 +140,7 @@ export async function createGenerationRunAction(
   // V.5 — generate-per-variant + merge. When the author selected one or more
   // variants, fan out a generation per variant and merge deterministically into
   // ONE variant-aware document, on Trigger.dev's durable runner.
-  const variantIds = formData.getAll('variantIds').map(String).filter((v) => UUID_RE.test(v));
+  const variantIds = formData.getAll('variantIds').map(String).filter(isUuid);
   if (variantIds.length > 0) {
     let variantRunId: string;
     try {
@@ -273,21 +256,11 @@ async function runGenerationInline(ctx: {
     const productName = (product.data?.name as string) ?? 'Product';
     const brand = brandProfileId ? await getBrandProfile(supabase, brandProfileId) : null;
 
-    const unitSymbol = new Map(units.map((u) => [u.id, u.symbol]));
-    const display = (f: (typeof fields)[number]) =>
-      formatFieldValue(f.type, f.value, f.unit_id ? unitSymbol.get(f.unit_id) : undefined);
-
-    // Only fields with a current version (a real value) are citable.
-    const resolverEntries: ResolverEntry[] = fields
-      .filter((f) => f.current_version_id !== null)
-      .map((f) => ({
-        fieldId: f.id,
-        fieldVersionId: f.current_version_id as string,
-        displayValue: display(f),
-        unitId: f.unit_id,
-        productId,
-        componentId: f.component_id,
-      }));
+    const { resolverEntries, promptFields: allPromptFields } = mapGenerationContext(
+      fields,
+      unitSymbolMap(units),
+      productId,
+    );
     const resolve = buildFieldResolver(resolverEntries);
 
     const sectionById = new Map(type.sections.map((s) => [s.id, s]));
@@ -303,15 +276,7 @@ async function runGenerationInline(ctx: {
       const missingBriefKeys = dts?.brief_required
         ? (dts.brief_fragment_keys ?? []).filter((k) => !populatedBriefKeys.has(k))
         : [];
-      const promptFields: PromptField[] = fields
-        .filter((f) => categories.has(f.category))
-        .map((f) => ({
-          fieldId: f.id,
-          name: f.name,
-          category: f.category,
-          value: display(f),
-          owner: f.owner === 'component' ? (f.component_name ?? 'component') : 'product',
-        }));
+      const promptFields = allPromptFields.filter((f) => categories.has(f.category));
       return {
         sectionId: rs.id,
         name: rs.name,
@@ -366,33 +331,38 @@ async function runGenerationInline(ctx: {
 
     // G7.3 + G2.7 spines — record block→brief references and placeholder→brief
     // references (best-effort; never fails the generation). Committed blocks load
-    // in the same order as result.blocks (commit inserts by array index), so
-    // index → block id maps cleanly; we track the current section header for the
-    // placeholder's section_name.
+    // in the same order as result.blocks (commit inserts by array index), so the
+    // revision's narrow id list maps index → block id without loading the full
+    // tree; we track the current section header for the placeholder's
+    // section_name, and each reference table lands in one bulk insert.
     try {
-      const tree = await loadDocumentTree(service, documentId);
-      const committed = tree?.blocks ?? [];
+      const doc = await getDocument(service, documentId);
+      const committedIds = doc?.current_revision_id
+        ? await listRevisionBlockIds(service, doc.current_revision_id)
+        : [];
       const fragmentContent = new Map(brief.fragments.map((fr) => [fr.key, fr.content]));
+      const briefRefs: BriefReferenceInput[] = [];
+      const placeholderRefs: PlaceholderReferenceInput[] = [];
       let currentSection: string | undefined;
-      for (let i = 0; i < result.blocks.length && i < committed.length; i += 1) {
+      for (let i = 0; i < result.blocks.length && i < committedIds.length; i += 1) {
         const rb = result.blocks[i]!;
         if (rb.content.type === 'section_header') currentSection = rb.content.title;
 
         if (brief.briefId && rb.briefKey && fragmentContent.has(rb.briefKey)) {
-          await addBriefReference(service, {
+          briefRefs.push({
             workspaceId: scope.workspaceId,
             documentId,
-            blockId: committed[i]!.id,
+            blockId: committedIds[i]!,
             briefId: brief.briefId,
             fragmentKey: rb.briefKey,
             contentSnapshot: fragmentContent.get(rb.briefKey) ?? undefined,
           });
         }
         if (rb.placeholderBriefKey) {
-          await addPlaceholderReference(service, {
+          placeholderRefs.push({
             workspaceId: scope.workspaceId,
             documentId,
-            blockId: committed[i]!.id,
+            blockId: committedIds[i]!,
             entityType: 'product',
             entityId: productId,
             fragmentKey: rb.placeholderBriefKey,
@@ -400,6 +370,8 @@ async function runGenerationInline(ctx: {
           });
         }
       }
+      await addBriefReferences(service, briefRefs);
+      await addPlaceholderReferences(service, placeholderRefs);
     } catch (e) {
       console.error('[refs] writing block_brief / placeholder references failed', e);
     }
