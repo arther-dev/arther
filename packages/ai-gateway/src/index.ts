@@ -51,8 +51,9 @@ export interface StructuredRequest<S extends z.ZodType> {
   /**
    * G8.5 — mark the system prompt as a cacheable prefix (Anthropic prompt
    * caching). Worth it only when the system is byte-stable across calls (e.g.
-   * the generator's per-document-type rules reused across sections); a one-off
-   * call shouldn't set it (it pays the cache-write premium for no reuse).
+   * the generator's document-stable context — rules, brief, brand voice —
+   * reused across a run's sections); a one-off call shouldn't set it (it pays
+   * the cache-write premium for no reuse).
    */
   cacheSystem?: boolean;
 }
@@ -187,7 +188,8 @@ export function createAiGateway(options: AiGatewayOptions): AiGateway {
         const stream = client.messages.stream({
           model,
           max_tokens: request.maxTokens ?? 16000,
-          // G8.5 — a cacheable system prefix when the caller opts in (stable rules).
+          // G8.5 — a cacheable system prefix when the caller opts in (the
+          // document-stable context; the marker sits on the last stable block).
           system: request.cacheSystem
             ? [{ type: 'text', text: request.system, cache_control: { type: 'ephemeral' } }]
             : request.system,

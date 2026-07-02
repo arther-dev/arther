@@ -6,12 +6,10 @@ import {
   loadDocumentTree,
   resolveSpecFields,
 } from '@arther/db';
-import { summarizeBriefStaleness, summarizeStaleness, type DocumentId } from '@arther/types';
+import { isUuid, summarizeBriefStaleness, summarizeStaleness, type DocumentId } from '@arther/types';
 import { AppShell, EmptyState } from '@arther/ui';
 import { getSupabaseServer } from '../../../../../lib/supabase/server';
 import { DocumentEditor } from './DocumentEditor';
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * G4.1 — the block editor surface. Loads the working revision's block tree (G3)
@@ -49,27 +47,31 @@ export default async function EditDocumentPage({ params }: { params: Promise<{ i
     );
   }
 
-  const tree = UUID_RE.test(id) ? await loadDocumentTree(supabase, id as DocumentId) : null;
-  if (!tree) {
-    return (
-      <AppShell>
-        <EmptyState
-          title="Document not found"
-          description="It may have been deleted, or you don’t have access to it."
-          secondaryAction={
-            <Link className="ui-btn ui-btn--ghost" href="/specs">
-              Back to Specs
-            </Link>
-          }
-        />
-      </AppShell>
-    );
-  }
-
-  const stale = summarizeStaleness(await listStaleReferencesForDocument(supabase, tree.document.id));
-  const briefStale = summarizeBriefStaleness(
-    await listStaleBriefReferencesForDocument(supabase, tree.document.id),
+  const notFound = (
+    <AppShell>
+      <EmptyState
+        title="Document not found"
+        description="It may have been deleted, or you don’t have access to it."
+        secondaryAction={
+          <Link className="ui-btn ui-btn--ghost" href="/specs">
+            Back to Specs
+          </Link>
+        }
+      />
+    </AppShell>
   );
+  if (!isUuid(id)) return notFound;
+
+  // All three reads key off the document id alone, so they run together.
+  const [tree, staleRefs, briefStaleRefs] = await Promise.all([
+    loadDocumentTree(supabase, id as DocumentId),
+    listStaleReferencesForDocument(supabase, id as DocumentId),
+    listStaleBriefReferencesForDocument(supabase, id as DocumentId),
+  ]);
+  if (!tree) return notFound;
+
+  const stale = summarizeStaleness(staleRefs);
+  const briefStale = summarizeBriefStaleness(briefStaleRefs);
 
   // G4 live data blocks — resolve current field values for spec_table + chart.
   const resolved = tree.blocks.some(

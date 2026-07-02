@@ -108,16 +108,19 @@ export {
 } from './briefs';
 export {
   addBriefReference,
+  addBriefReferences,
   addPlaceholderReference,
+  addPlaceholderReferences,
   addSpecReference,
   createDocument,
   deleteBlock,
+  deleteBlocks,
   getDocument,
   getRevision,
   insertBlocks,
   listDocumentsForProduct,
+  listRevisionBlockIds,
   listSpecReferences,
-  listStaleSpecReferences,
   loadDocumentTree,
   loadRevisionBlocks,
   reorderBlocks,
@@ -127,10 +130,11 @@ export {
   type BlockRow,
   type BlockSaveOutcome,
   type BlockSpecReferenceRow,
+  type BriefReferenceInput,
   type DocumentRevisionRow,
   type DocumentRow,
   type DocumentTree,
-  type StaleSpecReference,
+  type PlaceholderReferenceInput,
 } from './documents';
 export {
   createDocumentRevision,

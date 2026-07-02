@@ -2,50 +2,52 @@
 
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createCanDo } from '@arther/authz';
+import { roleAllows } from '@arther/authz';
 import { rateLimit } from '@arther/rate-limit';
 import {
   buildFieldResolver,
   buildSectionPrompt,
   createAiGateway,
+  mapGenerationContext,
   regenerateBlock,
-  type PromptField,
-  type ResolverEntry,
+  unitSymbolMap,
 } from '@arther/ai-gateway';
 import {
   applyBlockRegeneration,
   createLibraryItem,
   createServiceClient,
   deleteBlock,
-  getActiveWorkspace,
+  deleteBlocks,
   getEntityBrief,
   getLibraryItem,
   insertBlocks,
   insertSnippetEmbed,
   listApprovalRoles,
   listLibraryItems,
+  listRevisionBlockIds,
   listUnits,
   loadBlockRegenContext,
   loadEditContextForBlock,
   loadEditContextForRevision,
   loadGenerationFields,
-  loadRevisionBlocks,
-  membershipLookupFor,
   recordAnalyticsEvent,
   recordAuditEvent,
   reorderBlocks,
   saveBlockContent,
   type ActiveWorkspace,
+  type BlockRow,
+  type EditContext,
 } from '@arther/db';
 import {
   blockContentSchema,
   blockPlainText,
   createLibraryItemSchema,
   defaultBlockContent,
-  formatFieldValue,
   INSERTABLE_BLOCK_TYPES,
+  REGENERATABLE_BLOCK_TYPES,
   type BlockContent,
   type BlockId,
+  type BlockInput,
   type DocumentId,
   type DocumentRevisionId,
   type FieldVersionId,
@@ -56,7 +58,7 @@ import {
   type UserId,
   type WorkspaceId,
 } from '@arther/types';
-import { getSupabaseServer } from '../../../../../lib/supabase/server';
+import { authorizeAction } from '../../../../../lib/authorize';
 
 export interface SaveResult {
   ok: boolean;
@@ -82,17 +84,24 @@ type Authorized = {
   workspace: ActiveWorkspace;
 };
 
-/** Signed in + a workspace; permission is decided per-action against the state. */
-async function authorizeBase(): Promise<Authorized | { error: string }> {
-  const supabase = await getSupabaseServer();
-  if (!supabase) return { error: 'Not configured in this environment yet.' };
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { error: 'Not signed in.' };
-  const workspace = await getActiveWorkspace(supabase);
-  if (!workspace) return { error: 'No workspace.' };
-  return { supabase, userId: user.id as UserId, workspaceId: workspace.id, workspace };
+/**
+ * The shared preamble (`lib/authorize`): provisioned client → signed-in user →
+ * active workspace → seat right, decided from the workspace's own role — no
+ * second workspace_members round trip per save. Reshaped to this file's
+ * `Authorized` context. `doc.read` passes for any member (base-only callers).
+ */
+async function authorizeBase(
+  action: 'doc.read' | 'doc.write' | 'doc.generate',
+  denied = 'Viewers can’t edit documents.',
+): Promise<Authorized | { error: string }> {
+  const auth = await authorizeAction(action, denied);
+  if ('error' in auth) return auth;
+  return {
+    supabase: auth.supabase,
+    userId: auth.userId,
+    workspaceId: auth.workspace.id,
+    workspace: auth.workspace,
+  };
 }
 
 /**
@@ -105,14 +114,9 @@ async function authorizeStructuralEdit(opts: {
   blockId?: string;
   revisionId?: string;
   action?: 'doc.write' | 'doc.generate';
-}): Promise<Authorized | { error: string }> {
-  const base = await authorizeBase();
+}): Promise<(Authorized & { ctx: EditContext }) | { error: string }> {
+  const base = await authorizeBase(opts.action ?? 'doc.write');
   if ('error' in base) return base;
-  const action = opts.action ?? 'doc.write';
-  const canDo = createCanDo(membershipLookupFor(base.supabase));
-  if (!(await canDo({ id: base.userId }, action, { workspaceId: base.workspaceId }))) {
-    return { error: 'Viewers can’t edit documents.' };
-  }
   const ctx = opts.blockId
     ? await loadEditContextForBlock(base.supabase, opts.blockId as BlockId)
     : await loadEditContextForRevision(base.supabase, opts.revisionId as DocumentRevisionId);
@@ -120,7 +124,7 @@ async function authorizeStructuralEdit(opts: {
   if (ctx.state !== 'draft') {
     return { error: `This document is in ${ctx.state} — structural changes need it back in Draft.` };
   }
-  return base;
+  return { ...base, ctx };
 }
 
 /**
@@ -132,14 +136,14 @@ async function authorizeStructuralEdit(opts: {
 async function authorizeContentEdit(
   blockId: string,
 ): Promise<(Authorized & { minorCorrection: boolean; documentId: DocumentId }) | { error: string }> {
-  const base = await authorizeBase();
+  // Any member passes the preamble; the revision's state decides the write right below.
+  const base = await authorizeBase('doc.read');
   if ('error' in base) return base;
   const ctx = await loadEditContextForBlock(base.supabase, blockId as BlockId);
   if (!ctx) return { error: 'Block not found.' };
-  const canDo = createCanDo(membershipLookupFor(base.supabase));
 
   if (ctx.state === 'draft') {
-    if (!(await canDo({ id: base.userId }, 'doc.write', { workspaceId: base.workspaceId }))) {
+    if (!roleAllows(base.workspace.role, 'doc.write')) {
       return { error: 'Viewers can’t edit documents.' };
     }
     return { ...base, minorCorrection: false, documentId: ctx.documentId };
@@ -210,6 +214,41 @@ export async function updateBlockContentAction(
   }
 }
 
+/**
+ * G4.6 — the shared insert spine for add / paste / template insert: append the
+ * new `manual` blocks, then splice the revision's id order after `afterBlockId`
+ * (or at the end) and reorder. Placement only needs block ids, so this reads a
+ * narrow id list instead of every block's content JSONB.
+ */
+async function insertContentsAfter(
+  auth: Authorized,
+  input: { revisionId: string; documentId: string; afterBlockId: string | null },
+  contents: Pick<BlockInput, 'type' | 'content' | 'textContent'>[],
+): Promise<{ inserted: BlockRow[]; orderedIds: string[] }> {
+  const existingIds = await listRevisionBlockIds(
+    auth.supabase,
+    input.revisionId as DocumentRevisionId,
+  );
+  const inserted = await insertBlocks(auth.supabase, {
+    workspaceId: auth.workspaceId,
+    documentId: input.documentId as DocumentId,
+    revisionId: input.revisionId as DocumentRevisionId,
+    userId: auth.userId,
+    blocks: contents.map((block, i) => ({
+      ...block,
+      source: 'manual',
+      displayOrder: existingIds.length + i,
+    })),
+  });
+
+  const ids: string[] = [...existingIds];
+  const at = input.afterBlockId ? ids.indexOf(input.afterBlockId) : -1;
+  const orderedIds = [...ids];
+  orderedIds.splice(at >= 0 ? at + 1 : ids.length, 0, ...inserted.map((b) => b.id as string));
+  if (inserted.length > 0) await reorderBlocks(auth.supabase, orderedIds as BlockId[], auth.userId);
+  return { inserted, orderedIds };
+}
+
 const addSchema = z.object({
   revisionId: z.string().uuid(),
   documentId: z.string().uuid(),
@@ -232,36 +271,19 @@ export async function addBlockAfterAction(input: {
   if ('error' in auth) return { ok: false, error: auth.error };
 
   try {
-    const current = await loadRevisionBlocks(auth.supabase, parsed.data.revisionId as DocumentRevisionId);
-    const [inserted] = await insertBlocks(auth.supabase, {
-      workspaceId: auth.workspaceId,
-      documentId: parsed.data.documentId as DocumentId,
-      revisionId: parsed.data.revisionId as DocumentRevisionId,
-      userId: auth.userId,
-      blocks: [
-        {
-          type: parsed.data.type,
-          source: 'manual',
-          displayOrder: current.length,
-          content: defaultBlockContent(parsed.data.type),
-        },
-      ],
-    });
-    if (!inserted) return { ok: false, error: 'Could not add the block.' };
-
-    const existingIds = current.map((b) => b.id as string);
-    const at = parsed.data.afterBlockId ? existingIds.indexOf(parsed.data.afterBlockId) : -1;
-    const orderedIds = [...existingIds];
-    orderedIds.splice(at >= 0 ? at + 1 : existingIds.length, 0, inserted.id as string);
-    await reorderBlocks(auth.supabase, orderedIds as BlockId[], auth.userId);
+    const { inserted, orderedIds } = await insertContentsAfter(auth, parsed.data, [
+      { type: parsed.data.type, content: defaultBlockContent(parsed.data.type) },
+    ]);
+    const block = inserted[0];
+    if (!block) return { ok: false, error: 'Could not add the block.' };
 
     return {
       ok: true,
       block: {
-        id: inserted.id as string,
-        content: inserted.content,
-        type: inserted.type,
-        source: inserted.source,
+        id: block.id as string,
+        content: block.content,
+        type: block.type,
+        source: block.source,
       },
       orderedIds,
     };
@@ -305,28 +327,16 @@ export async function pasteBlocksAction(input: {
   if ('error' in auth) return { ok: false, error: auth.error };
 
   try {
-    const current = await loadRevisionBlocks(auth.supabase, env.data.revisionId as DocumentRevisionId);
-    const inserted = await insertBlocks(auth.supabase, {
-      workspaceId: auth.workspaceId,
-      documentId: env.data.documentId as DocumentId,
-      revisionId: env.data.revisionId as DocumentRevisionId,
-      userId: auth.userId,
-      blocks: parsedBlocks.data.map((content, i) => ({
+    const { inserted, orderedIds } = await insertContentsAfter(
+      auth,
+      env.data,
+      parsedBlocks.data.map((content) => ({
         type: content.type,
-        source: 'manual',
-        displayOrder: current.length + i,
         content,
         textContent: blockPlainText(content),
       })),
-    });
+    );
     if (inserted.length === 0) return { ok: false, error: 'Could not paste the blocks.' };
-
-    const existingIds = current.map((b) => b.id as string);
-    const newIds = inserted.map((b) => b.id as string);
-    const at = env.data.afterBlockId ? existingIds.indexOf(env.data.afterBlockId) : -1;
-    const orderedIds = [...existingIds];
-    orderedIds.splice(at >= 0 ? at + 1 : existingIds.length, 0, ...newIds);
-    await reorderBlocks(auth.supabase, orderedIds as BlockId[], auth.userId);
 
     return {
       ok: true,
@@ -369,12 +379,8 @@ export async function saveSelectionToLibraryAction(input: {
   const blocks = saveToLibraryBlocksSchema.safeParse(input.blocks);
   if (!blocks.success) return { ok: false, error: 'Select one or more valid blocks to save.' };
 
-  const base = await authorizeBase();
+  const base = await authorizeBase('doc.write', 'Viewers can’t save to the library.');
   if ('error' in base) return { ok: false, error: base.error };
-  const canDo = createCanDo(membershipLookupFor(base.supabase));
-  if (!(await canDo({ id: base.userId }, 'doc.write', { workspaceId: base.workspaceId }))) {
-    return { ok: false, error: 'Viewers can’t save to the library.' };
-  }
 
   try {
     const id = await createLibraryItem(base.supabase, {
@@ -405,7 +411,7 @@ export interface ListLibraryItemsResult extends SaveResult {
  * sees the library (the insert itself is editor-gated below).
  */
 export async function listLibraryItemsForInsertAction(): Promise<ListLibraryItemsResult> {
-  const base = await authorizeBase();
+  const base = await authorizeBase('doc.read');
   if ('error' in base) return { ok: false, error: base.error };
   try {
     const items = await listLibraryItems(base.supabase, base.workspaceId);
@@ -452,28 +458,16 @@ export async function insertTemplateAction(input: {
     }
     if (item.blocks.length === 0) return { ok: false, error: 'That template has no content.' };
 
-    const current = await loadRevisionBlocks(auth.supabase, env.data.revisionId as DocumentRevisionId);
-    const inserted = await insertBlocks(auth.supabase, {
-      workspaceId: auth.workspaceId,
-      documentId: env.data.documentId as DocumentId,
-      revisionId: env.data.revisionId as DocumentRevisionId,
-      userId: auth.userId,
-      blocks: item.blocks.map((content, i) => ({
+    const { inserted, orderedIds } = await insertContentsAfter(
+      auth,
+      env.data,
+      item.blocks.map((content) => ({
         type: content.type,
-        source: 'manual',
-        displayOrder: current.length + i,
         content,
         textContent: blockPlainText(content),
       })),
-    });
+    );
     if (inserted.length === 0) return { ok: false, error: 'Could not insert the template.' };
-
-    const existingIds = current.map((b) => b.id as string);
-    const newIds = inserted.map((b) => b.id as string);
-    const at = env.data.afterBlockId ? existingIds.indexOf(env.data.afterBlockId) : -1;
-    const orderedIds = [...existingIds];
-    orderedIds.splice(at >= 0 ? at + 1 : existingIds.length, 0, ...newIds);
-    await reorderBlocks(auth.supabase, orderedIds as BlockId[], auth.userId);
 
     return {
       ok: true,
@@ -546,6 +540,30 @@ export async function deleteBlockAction(blockId: string): Promise<SaveResult> {
   return { ok: true };
 }
 
+const deleteBlocksSchema = z.object({
+  documentId: z.string().uuid(),
+  blockIds: z.array(z.string().uuid()).min(1).max(1000),
+});
+
+/**
+ * G4.6 — delete an N-block selection in one round trip: authorize once against
+ * the first block (they share a revision), then a single batched DELETE.
+ */
+export async function deleteBlocksAction(documentId: string, blockIds: string[]): Promise<SaveResult> {
+  const parsed = deleteBlocksSchema.safeParse({ documentId, blockIds });
+  if (!parsed.success) return { ok: false, error: 'Invalid request.' };
+  const auth = await authorizeStructuralEdit({ blockId: parsed.data.blockIds[0] });
+  if ('error' in auth) return { ok: false, error: auth.error };
+  // The batch must belong to the document the editor is showing.
+  if (auth.ctx.documentId !== parsed.data.documentId) return { ok: false, error: 'Invalid request.' };
+  try {
+    await deleteBlocks(auth.supabase, auth.ctx.revisionId, parsed.data.blockIds as BlockId[]);
+  } catch {
+    return { ok: false, error: 'Could not delete the blocks.' };
+  }
+  return { ok: true };
+}
+
 export async function reorderBlocksAction(orderedBlockIds: string[]): Promise<SaveResult> {
   const parsed = z.array(z.string().uuid()).min(1).max(1000).safeParse(orderedBlockIds);
   if (!parsed.success) return { ok: false, error: 'Invalid order.' };
@@ -561,7 +579,7 @@ export async function reorderBlocksAction(orderedBlockIds: string[]): Promise<Sa
 }
 
 /** Prose blocks whose surrounding text a spec change can semantically affect. */
-const REGENERATABLE_TYPES = new Set(['paragraph', 'callout']);
+const REGENERATABLE_TYPES = new Set<string>(REGENERATABLE_BLOCK_TYPES);
 
 export interface RegenerateResult extends SaveResult {
   content?: BlockContent;
@@ -603,35 +621,20 @@ export async function regenerateBlockAction(blockId: string): Promise<Regenerate
       auth.supabase.from('products').select('name').eq('id', ctx.productId).maybeSingle(),
     ]);
 
-    const unitSymbol = new Map(units.map((u) => [u.id, u.symbol]));
-    const display = (f: (typeof fields)[number]) =>
-      formatFieldValue(f.type, f.value, f.unit_id ? unitSymbol.get(f.unit_id) : undefined);
-
-    // Only fields with a current version (a real value) are citable.
-    const citable = fields.filter((f) => f.current_version_id !== null);
-    const resolverEntries: ResolverEntry[] = citable.map((f) => ({
-      fieldId: f.id,
-      fieldVersionId: f.current_version_id as string,
-      displayValue: display(f),
-      unitId: f.unit_id,
-      productId: ctx.productId,
-      componentId: f.component_id,
-    }));
+    const { resolverEntries, promptFields, versionByField } = mapGenerationContext(
+      fields,
+      unitSymbolMap(units),
+      ctx.productId,
+    );
     const resolve = buildFieldResolver(resolverEntries);
-    const versionByField = new Map(resolverEntries.map((e) => [e.fieldId, e.fieldVersionId]));
-    const promptFields: PromptField[] = citable.map((f) => ({
-      fieldId: f.id,
-      name: f.name,
-      category: f.category,
-      value: display(f),
-      owner: f.owner === 'component' ? (f.component_name ?? 'component') : 'product',
-    }));
+    // Regeneration prompts with citable fields only (those with a current version).
+    const citablePromptFields = promptFields.filter((f) => versionByField.has(f.fieldId));
 
     const prompt = buildSectionPrompt({
       documentTypeName: 'the document',
       productName: (product.data?.name as string) ?? 'Product',
       sectionName: ctx.sectionName,
-      fields: promptFields,
+      fields: citablePromptFields,
       briefFragments: brief.fragments.map((fr) => ({ key: fr.key, content: fr.content })),
       focus: { blockType: ctx.blockType, currentText: ctx.currentText },
     });

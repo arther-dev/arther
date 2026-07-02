@@ -6,7 +6,10 @@ import {
   buildSectionPrompt,
   generateDocument,
   generateSection,
+  mapGenerationContext,
   regenerateBlock,
+  unitSymbolMap,
+  type GenerationContextField,
   type SectionPlan,
 } from './generation';
 
@@ -65,22 +68,78 @@ describe('buildSectionPrompt', () => {
     });
     expect(system).toMatch(/never write the number, unit, or value as plain text/i);
     expect(user).toContain('[F1] product · Rated voltage (Electrical): 36 V');
-    expect(user).toContain('A precision servo.');
-    expect(user).toContain('confident, precise');
+    // Document-stable material rides in the (cacheable) system prompt (G8.5).
+    expect(system).toContain('A precision servo.');
+    expect(system).toContain('confident, precise');
+    expect(system).toContain('Keep sections under 200 words');
   });
 
-  it('keeps the system rules byte-stable across sections, with the section in the user message (G8.5)', () => {
+  it('keeps the system prompt byte-stable across sections, with the section in the user message (G8.5)', () => {
     const base = {
       documentTypeName: 'Datasheet',
       productName: 'Servo S2',
-      fields: [],
-      briefFragments: [],
+      briefFragments: [{ key: 'overview', content: 'A precision servo.' }],
     };
-    const a = buildSectionPrompt({ ...base, sectionName: 'Electrical' });
-    const b = buildSectionPrompt({ ...base, sectionName: 'Mechanical' });
-    expect(a.system).toBe(b.system); // identical rules → a cacheable prefix
+    const a = buildSectionPrompt({
+      ...base,
+      sectionName: 'Electrical',
+      fields: [{ fieldId: 'F1', name: 'Rated voltage', category: 'Electrical', value: '36 V', owner: 'product' }],
+    });
+    const b = buildSectionPrompt({
+      ...base,
+      sectionName: 'Mechanical',
+      fields: [{ fieldId: 'F2', name: 'Mass', category: 'Mechanical', value: '1.2 kg', owner: 'product' }],
+    });
+    expect(a.system).toBe(b.system); // identical document context → a cacheable prefix
     expect(a.system).not.toContain('Electrical');
-    expect(a.user).toContain('Electrical'); // the section lives in the user message
+    expect(a.user).toContain('Electrical'); // section + its fields live in the user message
+    expect(a.user).toContain('[F1]');
+    expect(b.user).toContain('[F2]');
+  });
+});
+
+describe('mapGenerationContext', () => {
+  const field = (over: Partial<GenerationContextField>): GenerationContextField => ({
+    id: 'F1',
+    name: 'Rated voltage',
+    category: 'Electrical',
+    type: 'scalar',
+    value: { value: 36 } as GenerationContextField['value'],
+    unit_id: 'U1',
+    current_version_id: 'V1',
+    owner: 'product',
+    component_id: null,
+    component_name: null,
+    ...over,
+  });
+  const units = unitSymbolMap([{ id: 'U1', symbol: 'V' }]);
+
+  it('maps citable fields to resolver entries + the version map, and all fields to prompt lines', () => {
+    const { resolverEntries, promptFields, versionByField } = mapGenerationContext(
+      [field({}), field({ id: 'F2', name: 'Max torque', current_version_id: null, unit_id: null })],
+      units,
+      'P1',
+    );
+    // Only the field with a current version is citable.
+    expect(resolverEntries).toEqual([
+      { fieldId: 'F1', fieldVersionId: 'V1', displayValue: '36 V', unitId: 'U1', productId: 'P1', componentId: null },
+    ]);
+    expect(versionByField).toEqual(new Map([['F1', 'V1']]));
+    // Every field appears in the prompt list (empty ones show as '—').
+    expect(promptFields.map((f) => f.fieldId)).toEqual(['F1', 'F2']);
+    expect(promptFields[0]).toMatchObject({ value: '36 V', owner: 'product' });
+  });
+
+  it("labels component-owned fields with the component's name", () => {
+    const { promptFields } = mapGenerationContext(
+      [
+        field({ id: 'F3', owner: 'component', component_id: 'C1', component_name: 'Gearbox' }),
+        field({ id: 'F4', owner: 'component', component_id: 'C2', component_name: null }),
+      ],
+      units,
+      'P1',
+    );
+    expect(promptFields.map((f) => f.owner)).toEqual(['Gearbox', 'component']);
   });
 });
 

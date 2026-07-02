@@ -1,16 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import * as z from 'zod/v4';
 import { BLOCK_TYPES } from './document-types';
 import {
   aiSpecTokenNodeSchema,
   blockContentSchema,
   blockSpecFieldIds,
-  canContain,
-  CONTAINER_BLOCK_TYPES,
   generatedSectionSchema,
-  generationToolJsonSchema,
   inlineSpecTokenNodeSchema,
-  isContainerBlockType,
-  PERMITTED_CHILD_BLOCK_TYPES,
   richTextContentSchema,
   textMarkSchema,
   INSERTABLE_BLOCK_TYPES,
@@ -151,23 +147,6 @@ describe('container nesting (spec §4.11)', () => {
     expect(result.success).toBe(false);
   });
 
-  it('encodes the §4.11 child rules as data and helpers', () => {
-    expect(isContainerBlockType('accordion')).toBe(true);
-    expect(isContainerBlockType('paragraph')).toBe(false);
-    expect(canContain('accordion', 'spec_table')).toBe(true);
-    expect(canContain('warning', 'paragraph')).toBe(true);
-    expect(canContain('warning', 'spec_table')).toBe(false);
-    expect(canContain('accordion', 'accordion')).toBe(false);
-    expect(canContain('paragraph', 'heading')).toBe(false);
-    // Every container has a rule entry, and no rule offers a forbidden container.
-    for (const container of CONTAINER_BLOCK_TYPES) {
-      const children = PERMITTED_CHILD_BLOCK_TYPES[container];
-      expect(children.length).toBeGreaterThan(0);
-      expect(children).not.toContain('accordion');
-      expect(children).not.toContain('step_wizard');
-      expect(children).not.toContain('snippet');
-    }
-  });
 });
 
 describe('generation tool-use contract', () => {
@@ -228,7 +207,7 @@ describe('generation tool-use contract', () => {
   });
 
   it('renders to a JSON schema usable as a tool input_schema', () => {
-    const schema = generationToolJsonSchema();
+    const schema = z.toJSONSchema(generatedSectionSchema) as Record<string, unknown>;
     expect(schema).toMatchObject({ type: 'object' });
     expect(schema.properties).toBeTruthy();
     expect((schema.properties as Record<string, unknown>).blocks).toBeTruthy();

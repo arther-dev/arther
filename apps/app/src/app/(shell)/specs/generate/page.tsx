@@ -19,6 +19,7 @@ import {
 import { getSupabaseServer } from '../../../../lib/supabase/server';
 import { GenerateConfirm } from './GenerateConfirm';
 import { RunStatus } from './RunStatus';
+import { toRunStatusView } from './run-status';
 
 /** Generation will run here once the durable pipeline lands (G2.2). */
 export const maxDuration = 300;
@@ -99,17 +100,7 @@ export default async function GeneratePage({
         runId={run}
         productName={selected.name}
         productHref={`/specs?product=${selected.id}`}
-        initial={{
-          status: runData.run.status,
-          error: runData.run.error ?? null,
-          documentId: runData.run.document_id ?? null,
-          sections: runData.sections.map((s) => ({
-            id: s.id,
-            name: s.name,
-            status: s.status,
-            error: s.error ?? null,
-          })),
-        }}
+        initial={toRunStatusView(runData)}
       />
     );
   }

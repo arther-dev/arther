@@ -40,6 +40,13 @@ export type SnippetEmbedId = Branded<string, 'SnippetEmbedId'>;
 export type VariantId = Branded<string, 'VariantId'>;
 export type VariantDeltaId = Branded<string, 'VariantDeltaId'>;
 
+/** Canonical UUID shape. One regex for the cheap runtime guards that don't need Zod. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: string): boolean {
+  return UUID_PATTERN.test(value);
+}
+
 const uuid = z.string().uuid();
 export const variantIdSchema = uuid.transform((v) => v as VariantId);
 export const variantDeltaIdSchema = uuid.transform((v) => v as VariantDeltaId);

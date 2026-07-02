@@ -1,8 +1,11 @@
 import {
+  formatFieldValue,
   generatedSectionSchema,
   resolveGeneratedSection,
   type BlockType,
   type FieldResolver,
+  type FieldType,
+  type FieldValue,
   type GeneratedSection,
   type GenerationCommitBlock,
   type ResolvedField,
@@ -61,6 +64,83 @@ export interface PromptField {
   owner: string;
 }
 
+// --- Generation-context mapping ------------------------------------------------
+
+/**
+ * One spec field as `loadGenerationFields` (`@arther/db`) loads it — declared
+ * structurally here so the gateway stays independent of the db package (its
+ * `GenerationFieldRow` is assignable to this).
+ */
+export interface GenerationContextField {
+  id: string;
+  name: string;
+  category: string;
+  type: FieldType;
+  value: FieldValue | null;
+  unit_id: string | null;
+  current_version_id: string | null;
+  owner: 'product' | 'component';
+  component_id: string | null;
+  component_name: string | null;
+}
+
+/** Unit id → symbol lookup for display formatting. */
+export function unitSymbolMap(
+  units: ReadonlyArray<{ id: string; symbol: string }>,
+): Map<string, string> {
+  return new Map(units.map((u) => [u.id, u.symbol]));
+}
+
+export interface GenerationContextMapping {
+  /** Only fields with a current version (a real value) are citable. */
+  resolverEntries: ResolverEntry[];
+  /** Every field, formatted for the prompt; callers filter per section. */
+  promptFields: PromptField[];
+  /** Field id → current version id — re-anchors the spec refs a result emits. */
+  versionByField: Map<string, string>;
+}
+
+/**
+ * Map the generation field rows + unit symbols to the shapes the generator
+ * consumes: resolver entries (citable fields only), prompt field lines, and the
+ * field → current-version map. The one implementation of the display and owner
+ * conventions (`formatFieldValue` with the field's unit symbol; 'product' vs.
+ * the owning component's name) shared by document runs and block regeneration.
+ */
+export function mapGenerationContext(
+  fields: ReadonlyArray<GenerationContextField>,
+  unitSymbol: ReadonlyMap<string, string>,
+  productId: string,
+): GenerationContextMapping {
+  const display = (f: GenerationContextField) =>
+    formatFieldValue(f.type, f.value, f.unit_id ? unitSymbol.get(f.unit_id) : undefined);
+
+  const resolverEntries: ResolverEntry[] = fields
+    .filter((f) => f.current_version_id !== null)
+    .map((f) => ({
+      fieldId: f.id,
+      fieldVersionId: f.current_version_id as string,
+      displayValue: display(f),
+      unitId: f.unit_id,
+      productId,
+      componentId: f.component_id,
+    }));
+
+  const promptFields: PromptField[] = fields.map((f) => ({
+    fieldId: f.id,
+    name: f.name,
+    category: f.category,
+    value: display(f),
+    owner: f.owner === 'component' ? (f.component_name ?? 'component') : 'product',
+  }));
+
+  return {
+    resolverEntries,
+    promptFields,
+    versionByField: new Map(resolverEntries.map((e) => [e.fieldId, e.fieldVersionId])),
+  };
+}
+
 export interface SectionPromptInput {
   documentTypeName: string;
   productName: string;
@@ -78,8 +158,19 @@ export interface SectionPromptInput {
   focus?: { blockType: BlockType; currentText: string };
 }
 
-/** Build the system + user prompt for one section (the slot-filler injection, §5.1). */
+/**
+ * Build the system + user prompt for one section (the slot-filler injection, §5.1).
+ * Everything document-stable — the rules, document-type context, product brief,
+ * brand voice, and editorial constraints — lives in the SYSTEM prompt, so a
+ * multi-section run's sections share a byte-identical prefix large enough for
+ * prompt caching to engage (G8.5). Only the section-specific content (the section
+ * name, its mapped fields, a regen focus) rides in the user message.
+ */
 export function buildSectionPrompt(input: SectionPromptInput): { system: string; user: string } {
+  const briefLines = input.briefFragments.length
+    ? input.briefFragments.map((b) => `### ${b.key}\n${b.content}`).join('\n\n')
+    : '(no brief fragments)';
+
   const system = [
     "You are Arther's documentation generator. You write ONE section of a technical document and return only structured blocks through the record_result tool.",
     'Rules:',
@@ -88,27 +179,15 @@ export function buildSectionPrompt(input: SectionPromptInput): { system: string;
     '- Use the product brief for narrative and context, not for specification values.',
     "- When a block's narrative is drawn from a product brief fragment, set that block's source to 'brief' and its brief_key to the fragment's key (the ### headings in the brief).",
     '- Match the brand voice; keep prose clear and technical.',
-    // The section name lives in the user message (below), so the rules stay
-    // byte-stable across a run's sections — that is what prompt caching keys on.
+    // Section-specific content lives in the user message (below), so this whole
+    // system prompt stays byte-stable across a run's sections — that is what
+    // prompt caching keys on.
     input.focus
       ? `- Rewrite ONLY the single ${input.focus.blockType} block described below so its prose reflects the current spec values; return exactly one ${input.focus.blockType} block, nothing else.`
       : '- Author blocks only for the section named in the request.',
-  ].join('\n');
-
-  const fieldLines = input.fields.length
-    ? input.fields.map((f) => `- [${f.fieldId}] ${f.owner} · ${f.name} (${f.category}): ${f.value}`).join('\n')
-    : '(no spec fields mapped to this section)';
-  const briefLines = input.briefFragments.length
-    ? input.briefFragments.map((b) => `### ${b.key}\n${b.content}`).join('\n\n')
-    : '(no brief fragments)';
-
-  const user = [
+    '',
     `Document type: ${input.documentTypeName}`,
     `Product: ${input.productName}`,
-    `Section: ${input.sectionName}`,
-    '',
-    'Available spec fields (cite by id with a spec_token):',
-    fieldLines,
     '',
     'Product brief:',
     briefLines,
@@ -118,6 +197,17 @@ export function buildSectionPrompt(input: SectionPromptInput): { system: string;
     '',
     'Editorial constraints:',
     input.qualityNotes?.length ? input.qualityNotes.map((q) => `- ${q}`).join('\n') : '(none)',
+  ].join('\n');
+
+  const fieldLines = input.fields.length
+    ? input.fields.map((f) => `- [${f.fieldId}] ${f.owner} · ${f.name} (${f.category}): ${f.value}`).join('\n')
+    : '(no spec fields mapped to this section)';
+
+  const user = [
+    `Section: ${input.sectionName}`,
+    '',
+    'Available spec fields (cite by id with a spec_token):',
+    fieldLines,
     ...(input.focus
       ? [
           '',
@@ -150,8 +240,9 @@ export interface SectionOutcome {
 }
 
 /** Generate one section: structured call → resolve → zero-hallucination gate.
- *  `cacheSystem` marks the (stable) rules as a cacheable prefix (G8.5) — set by
- *  multi-section document runs, left off for a one-off block regeneration. */
+ *  `cacheSystem` marks the (stable) document context — rules, brief, brand voice —
+ *  as a cacheable prefix (G8.5); set by multi-section document runs, left off for
+ *  a one-off block regeneration. */
 export async function generateSection(
   gateway: Pick<AiGateway, 'structured'>,
   plan: SectionPlan,

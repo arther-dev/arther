@@ -9,7 +9,8 @@ import {
   shouldPollRun,
   summarizeRunProgress,
 } from '@arther/types';
-import { getRunStatusAction, type RunStatusView } from './actions';
+import { getRunStatusAction } from './actions';
+import type { RunStatusView } from './run-status';
 
 /**
  * G2.8 — the live generation-status surface. Renders a run's section-by-section

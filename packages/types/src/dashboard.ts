@@ -1,18 +1,13 @@
 /**
  * G6.5 — the action dashboard taxonomy + pure presentation logic
  * (arther-dashboard-ia.md). The Dashboard is the personal "what needs me now"
- * queue: seven typed item types, grouped by type and ordered by urgency, each
- * with an interaction mode. The rows (`dashboard_action_items`) are written by
- * the propagation engine (G6.2) and routed to the resolved domain owner (G6.3);
- * these helpers shape that data for the queue. Pure + unit-tested — the app reads
- * the rows and renders.
- *
- * Interaction modes (IA §6): `navigate` (deliberate full-context acts — approvals,
- * mentions, briefs, review-requested), `review_modal` (prose judgement — section/
- * snippet reviews), `act_here` (override confirm/update/remove). v1 renders every
- * card with an Open/Review link to its owning surface plus a resolve control; the
- * inline override editor and the full git-diff review modal are follow-ups (they
- * depend on G6.4's per-type review-item generation).
+ * queue: seven typed item types, grouped by type and ordered by urgency. The rows
+ * (`dashboard_action_items`) are written by the propagation engine (G6.2) and
+ * routed to the resolved domain owner (G6.3); these helpers shape that data for
+ * the queue. Pure + unit-tested — the app reads the rows and renders. v1 renders
+ * every card with an Open/Review link to its owning surface plus a resolve
+ * control; the inline override editor and the full git-diff review modal are
+ * follow-ups (they depend on G6.4's per-type review-item generation).
  */
 
 export const ACTION_ITEM_TYPES = [
@@ -27,14 +22,11 @@ export const ACTION_ITEM_TYPES = [
 
 export type ActionItemType = (typeof ACTION_ITEM_TYPES)[number];
 
-export type ActionItemMode = 'act_here' | 'review_modal' | 'navigate';
-
 export interface ActionItemTypeMeta {
   /** Card label, e.g. "Section review". */
   label: string;
   /** Collapsible group header, e.g. "Section reviews". */
   groupTitle: string;
-  mode: ActionItemMode;
   /** Group urgency order in the queue (lower = nearer the top). */
   order: number;
 }
@@ -44,35 +36,30 @@ export const ACTION_ITEM_META: Record<ActionItemType, ActionItemTypeMeta> = {
   document_approval: {
     label: 'Document approval',
     groupTitle: 'Awaiting your approval',
-    mode: 'navigate',
     order: 0,
   },
   review_requested: {
     label: 'Review requested',
     groupTitle: 'Review requested',
-    mode: 'navigate',
     order: 1,
   },
   section_review: {
     label: 'Section review',
     groupTitle: 'Section reviews',
-    mode: 'review_modal',
     order: 2,
   },
   override_review: {
     label: 'Override review',
     groupTitle: 'Overrides',
-    mode: 'act_here',
     order: 3,
   },
   snippet_review: {
     label: 'Snippet review',
     groupTitle: 'Snippet reviews',
-    mode: 'review_modal',
     order: 4,
   },
-  comment_mention: { label: 'Mention', groupTitle: 'Mentions', mode: 'navigate', order: 5 },
-  placeholder_brief: { label: 'Brief needed', groupTitle: 'Briefs', mode: 'navigate', order: 6 },
+  comment_mention: { label: 'Mention', groupTitle: 'Mentions', order: 5 },
+  placeholder_brief: { label: 'Brief needed', groupTitle: 'Briefs', order: 6 },
 };
 
 export interface DashboardActionItem {

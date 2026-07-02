@@ -199,7 +199,8 @@ export async function reopenCommentThread(
 }
 
 /**
- * C2.3 — orphan a block's OPEN threads when its anchor is no longer valid
+ * C2.3 — orphan the OPEN threads of a block (or a batch of blocks, in one
+ * statement) when the anchor is no longer valid
  * (collab spec §7.5): a regenerate replaces the block's prose (`block_regenerated`),
  * a delete removes the block entirely (reason `null` — the FK nulls `block_id`).
  * Only open threads orphan; resolved feedback was already addressed and keeps its
@@ -207,13 +208,15 @@ export async function reopenCommentThread(
  */
 export async function orphanBlockThreads(
   client: SupabaseClient,
-  blockId: string,
+  blockId: string | readonly string[],
   reason: 'block_regenerated' | null,
 ): Promise<number> {
+  const blockIds = Array.isArray(blockId) ? blockId : [blockId];
+  if (blockIds.length === 0) return 0;
   const { data, error } = await client
     .from('comment_threads')
     .update({ status: 'orphaned', orphaned_reason: reason })
-    .eq('block_id', blockId)
+    .in('block_id', blockIds)
     .eq('status', 'open')
     .select('id');
   if (error) throw new Error(`orphanBlockThreads: ${error.message}`);

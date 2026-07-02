@@ -56,14 +56,31 @@ export async function loadBlockRegenContext(
 
   // Section attribution = nearest preceding section_header (reuses the G6.2 pure
   // helper so the editor, propagation, and regeneration agree on a block's section).
-  const { data: rows, error: rowsErr } = await client
-    .from('blocks')
-    .select('id, content')
-    .eq('revision_id', block.revision_id)
-    .order('display_order', { ascending: true });
-  if (rowsErr) throw new Error(`loadBlockRegenContext: ${rowsErr.message}`);
+  // Only header rows need their content (the title); every other block just needs
+  // its position — no reason to pull the whole revision's JSONB down.
+  const [rows, headers] = await Promise.all([
+    client
+      .from('blocks')
+      .select('id')
+      .eq('revision_id', block.revision_id)
+      .order('display_order', { ascending: true }),
+    client
+      .from('blocks')
+      .select('id, content')
+      .eq('revision_id', block.revision_id)
+      .eq('type', 'section_header'),
+  ]);
+  if (rows.error) throw new Error(`loadBlockRegenContext: ${rows.error.message}`);
+  if (headers.error) throw new Error(`loadBlockRegenContext: ${headers.error.message}`);
+  const headerContent = new Map(
+    (headers.data ?? []).map((h) => [h.id as string, h.content as BlockContent]),
+  );
   const sections = attributeSections(
-    (rows ?? []).map((r) => ({ id: r.id as string, content: r.content as BlockContent })),
+    (rows.data ?? []).map((r) => ({
+      id: r.id as string,
+      // Non-header blocks only need a content whose type isn't 'section_header'.
+      content: headerContent.get(r.id as string) ?? ({ type: 'divider' } as BlockContent),
+    })),
   );
 
   return {

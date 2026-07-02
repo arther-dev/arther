@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import Link from 'next/link';
 import { BlockRenderer, buildOutline } from '@arther/block-renderer';
 import {
@@ -8,6 +8,7 @@ import {
   INSERTABLE_BLOCK_TYPES,
   insertableBlockLabel,
   rangeSelection,
+  REGENERATABLE_BLOCK_TYPES,
   replaceInBlock,
   toggleSelection,
   type BlockContent,
@@ -17,7 +18,7 @@ import {
 import { AppShell, Button } from '@arther/ui';
 import {
   addBlockAfterAction,
-  deleteBlockAction,
+  deleteBlocksAction,
   insertSnippetEmbedAction,
   insertTemplateAction,
   pasteBlocksAction,
@@ -49,6 +50,12 @@ export interface EditorBlock {
   lastEditedAt?: string | null;
 }
 
+/** Merge server-inserted blocks into the local list, in the server's block order. */
+function mergeByOrder(prev: EditorBlock[], added: EditorBlock[], orderedIds: string[]): EditorBlock[] {
+  const byId = new Map<string, EditorBlock>([...prev, ...added].map((b) => [b.id, b]));
+  return orderedIds.map((id) => byId.get(id)).filter((b): b is EditorBlock => Boolean(b));
+}
+
 export function DocumentEditor({
   documentId,
   revisionId,
@@ -72,8 +79,8 @@ export function DocumentEditor({
   resolved?: SpecFieldResolution;
   blocks: EditorBlock[];
 }) {
-  const staleSet = new Set(staleBlockIds);
-  const briefStaleSet = new Set(staleBriefBlockIds);
+  const staleSet = useMemo(() => new Set(staleBlockIds), [staleBlockIds]);
+  const briefStaleSet = useMemo(() => new Set(staleBriefBlockIds), [staleBriefBlockIds]);
   const [blocks, setBlocks] = useState(initialBlocks);
   // G4.6 — multi-select: a set of block ids plus the range anchor. Most editor
   // paths act on one block, so `selected` derives the lone id (else null) and
@@ -162,7 +169,7 @@ export function DocumentEditor({
           ? 'Save failed — will retry'
           : 'All changes saved';
 
-  const outline = buildOutline(blocks);
+  const outline = useMemo(() => buildOutline(blocks), [blocks]);
   const selected = selectedIds.size === 1 ? [...selectedIds][0]! : null;
   const selectedBlock = blocks.find((b) => b.id === selected) ?? null;
   // R.2 — the selected blocks' content in document order, for "Save to Library".
@@ -197,14 +204,21 @@ export function DocumentEditor({
   }
 
   // G4.7 — blocks whose editable text contains the query, in document order.
-  const matches = query
-    ? blocks
-        .map((b) => ({ id: b.id, n: countMatchesInBlock(b.content, query) }))
-        .filter((m) => m.n > 0)
-    : [];
-  const matchingIds = matches.map((m) => m.id);
-  const matchingIdSet = new Set(matchingIds);
-  const totalMatches = matches.reduce((sum, m) => sum + m.n, 0);
+  // Memoized: this scans every block's content, so it must not rerun per render
+  // (e.g. on every drag-over mousemove).
+  const { matchingIds, matchingIdSet, totalMatches } = useMemo(() => {
+    const matches = query
+      ? blocks
+          .map((b) => ({ id: b.id, n: countMatchesInBlock(b.content, query) }))
+          .filter((m) => m.n > 0)
+      : [];
+    const ids = matches.map((m) => m.id);
+    return {
+      matchingIds: ids,
+      matchingIdSet: new Set(ids),
+      totalMatches: matches.reduce((sum, m) => sum + m.n, 0),
+    };
+  }, [blocks, query]);
 
   function gotoMatch(dir: 1 | -1) {
     if (matchingIds.length === 0) return;
@@ -286,29 +300,18 @@ export function DocumentEditor({
     if (!res.ok || !res.block || !res.orderedIds) return;
     const block = res.block;
     const order = res.orderedIds;
-    setBlocks((prev) => {
-      const byId = new Map<string, EditorBlock>([...prev, block].map((b) => [b.id, b]));
-      return order.map((id) => byId.get(id)).filter((b): b is EditorBlock => Boolean(b));
-    });
+    setBlocks((prev) => mergeByOrder(prev, [block], order));
     selectOnly(block.id);
   }
 
-  async function removeSelected() {
-    if (!selected || structuralBlocked) return;
-    const id = selected;
-    const res = await deleteBlockAction(id);
-    if (!res.ok) return;
-    setBlocks((prev) => prev.filter((b) => b.id !== id));
-    clearSelection();
-  }
-
-  // G4.6 — bulk delete every block in the selection (structural, blocked offline).
+  // G4.6 — delete every block in the selection (one for the per-block button) in
+  // a single bulk action (structural, blocked offline).
   async function deleteSelectedBlocks() {
     if (selectedIds.size === 0 || structuralBlocked) return;
     const ids = [...selectedIds];
-    const results = await Promise.all(ids.map((id) => deleteBlockAction(id)));
-    const removed = new Set(ids.filter((_, i) => results[i]?.ok));
-    if (removed.size === 0) return;
+    const res = await deleteBlocksAction(documentId, ids);
+    if (!res.ok) return;
+    const removed = new Set(ids);
     setBlocks((prev) => prev.filter((b) => !removed.has(b.id)));
     clearSelection();
   }
@@ -335,10 +338,7 @@ export function DocumentEditor({
       source: b.source,
     }));
     const order = res.orderedIds;
-    setBlocks((prev) => {
-      const byId = new Map<string, EditorBlock>([...prev, ...added].map((b) => [b.id, b]));
-      return order.map((id) => byId.get(id)).filter((b): b is EditorBlock => Boolean(b));
-    });
+    setBlocks((prev) => mergeByOrder(prev, added, order));
     setSelectedIds(new Set(added.map((b) => b.id)));
     setAnchor(added[added.length - 1]?.id ?? null);
   }
@@ -360,10 +360,7 @@ export function DocumentEditor({
       source: b.source,
     }));
     const order = res.orderedIds;
-    setBlocks((prev) => {
-      const byId = new Map<string, EditorBlock>([...prev, ...added].map((b) => [b.id, b]));
-      return order.map((id) => byId.get(id)).filter((b): b is EditorBlock => Boolean(b));
-    });
+    setBlocks((prev) => mergeByOrder(prev, added, order));
     setSelectedIds(new Set(added.map((b) => b.id)));
     setAnchor(added[added.length - 1]?.id ?? null);
   }
@@ -549,14 +546,14 @@ export function DocumentEditor({
                   <Button size="sm" variant="ghost" onClick={copySelected}>
                     Copy
                   </Button>
-                  <Button size="sm" variant="danger" disabled={structuralBlocked} onClick={removeSelected}>
+                  <Button size="sm" variant="danger" disabled={structuralBlocked} onClick={deleteSelectedBlocks}>
                     Delete
                   </Button>
                 </div>
                 <div style={{ marginTop: 8 }}>
                   <SaveToLibrary blocks={selectedContents} />
                 </div>
-                {selectedBlock.type === 'paragraph' || selectedBlock.type === 'callout' ? (
+                {(REGENERATABLE_BLOCK_TYPES as readonly string[]).includes(selectedBlock.type) ? (
                   <div style={{ marginTop: 8 }}>
                     <Button
                       size="sm"

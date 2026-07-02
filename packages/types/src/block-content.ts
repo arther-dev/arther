@@ -21,8 +21,8 @@ import { TEXT_LIMITS } from './text';
  *     AI-authorable subset, with inline spec tokens carrying only `field_id`
  *     (the app resolves the version + display value at commit, so the model can
  *     never mint a value — the generation-side zero-hallucination posture,
- *     mirroring import). `generationToolJsonSchema()` renders it to the tool-use
- *     JSON schema the gateway forces the model to call.
+ *     mirroring import). The gateway renders it to the tool-use JSON schema it
+ *     forces the model to call.
  *
  * Nesting is modelled per the spec's logical tree (an accordion holds sections,
  * a section holds children); the physical persistence mapping (nested JSONB vs.
@@ -280,21 +280,16 @@ const safetyChildSchema = z.discriminatedUnion('type', [
 ]);
 export type SafetyChild = z.infer<typeof safetyChildSchema>;
 
-const warningContent = z.strictObject({
-  type: z.literal('warning'),
-  title: z.string().max(TEXT_LIMITS.name).optional(),
-  children: z.array(safetyChildSchema),
-});
-const cautionContent = z.strictObject({
-  type: z.literal('caution'),
-  title: z.string().max(TEXT_LIMITS.name).optional(),
-  children: z.array(safetyChildSchema),
-});
-const noteContent = z.strictObject({
-  type: z.literal('note'),
-  title: z.string().max(TEXT_LIMITS.name).optional(),
-  children: z.array(safetyChildSchema),
-});
+/** The one safety-block shape (warning/caution/note differ only in `type`). */
+const safetyContent = <T extends string>(type: T) =>
+  z.strictObject({
+    type: z.literal(type),
+    title: z.string().max(TEXT_LIMITS.name).optional(),
+    children: z.array(safetyChildSchema),
+  });
+const warningContent = safetyContent('warning');
+const cautionContent = safetyContent('caution');
+const noteContent = safetyContent('note');
 
 /** Accordion-section / wizard-step children (spec §4.11). */
 const containerSectionChildSchema = z.discriminatedUnion('type', [
@@ -443,50 +438,11 @@ export function insertableBlockLabel(type: InsertableBlockType): string {
   }
 }
 
-// --- Container child rules (spec §4.11), as data ------------------------------
-
-const SAFETY_BLOCK_TYPES = ['warning', 'caution', 'note'] as const satisfies readonly BlockType[];
-
-/** Block types that can hold children (spec §3.4). */
-export const CONTAINER_BLOCK_TYPES = [
-  'accordion',
-  'step_wizard',
-  ...SAFETY_BLOCK_TYPES,
-] as const satisfies readonly BlockType[];
-export type ContainerBlockType = (typeof CONTAINER_BLOCK_TYPES)[number];
-
-const CONTAINER_SECTION_CHILDREN = [
-  'paragraph',
-  'heading',
-  'image',
-  'warning',
-  'caution',
-  'note',
-  'spec_table',
-  'chart',
-] as const satisfies readonly BlockType[];
-
-const SAFETY_CHILDREN = ['paragraph', 'heading', 'image'] as const satisfies readonly BlockType[];
-
-/** The permitted child block types for each container (spec §4.11 table). */
-export const PERMITTED_CHILD_BLOCK_TYPES: Record<ContainerBlockType, readonly BlockType[]> = {
-  accordion: CONTAINER_SECTION_CHILDREN,
-  step_wizard: CONTAINER_SECTION_CHILDREN,
-  warning: SAFETY_CHILDREN,
-  caution: SAFETY_CHILDREN,
-  note: SAFETY_CHILDREN,
-};
-
-export function isContainerBlockType(type: BlockType): type is ContainerBlockType {
-  return (CONTAINER_BLOCK_TYPES as readonly BlockType[]).includes(type);
-}
-
-/** Whether `child` may be placed directly inside `container` (spec §4.11). */
-export function canContain(container: BlockType, child: BlockType): boolean {
-  return (
-    isContainerBlockType(container) && PERMITTED_CHILD_BLOCK_TYPES[container].includes(child)
-  );
-}
+/**
+ * The prose block types a single-block regeneration (G7.1) may target — the
+ * server action and the editor UI's regenerate affordance must agree on this list.
+ */
+export const REGENERATABLE_BLOCK_TYPES = ['paragraph', 'callout'] as const satisfies readonly BlockType[];
 
 // --- The generation tool-use contract ----------------------------------------
 //
@@ -538,21 +494,16 @@ const aiCalloutBlock = z.strictObject({
 });
 const aiSafetyChild = z.discriminatedUnion('type', [aiParagraphBlock, aiHeadingBlock]);
 export type AiSafetyChild = z.infer<typeof aiSafetyChild>;
-const aiWarningBlock = z.strictObject({
-  type: z.literal('warning'),
-  title: z.string().max(TEXT_LIMITS.name).optional(),
-  children: z.array(aiSafetyChild),
-});
-const aiCautionBlock = z.strictObject({
-  type: z.literal('caution'),
-  title: z.string().max(TEXT_LIMITS.name).optional(),
-  children: z.array(aiSafetyChild),
-});
-const aiNoteBlock = z.strictObject({
-  type: z.literal('note'),
-  title: z.string().max(TEXT_LIMITS.name).optional(),
-  children: z.array(aiSafetyChild),
-});
+/** The one AI safety-block shape (warning/caution/note differ only in `type`). */
+const aiSafetyBlock = <T extends string>(type: T) =>
+  z.strictObject({
+    type: z.literal(type),
+    title: z.string().max(TEXT_LIMITS.name).optional(),
+    children: z.array(aiSafetyChild),
+  });
+const aiWarningBlock = aiSafetyBlock('warning');
+const aiCautionBlock = aiSafetyBlock('caution');
+const aiNoteBlock = aiSafetyBlock('note');
 const aiSpecTableBlock = z.strictObject({
   type: z.literal('spec_table'),
   product_id: idString,
@@ -582,14 +533,23 @@ export const AI_GENERATABLE_BLOCK_TYPES = [
  *  prose sets it. The app resolves it to a block_brief_reference at commit. */
 const aiBriefKeyField = z.string().max(TEXT_LIMITS.name).nullable().optional();
 
+/** One generated-block envelope: `block_type` discriminator + source + payload. */
+const generatedBlock = <T extends string, S extends z.ZodType>(blockType: T, block: S) =>
+  z.strictObject({
+    block_type: z.literal(blockType),
+    source: z.enum(GENERATED_BLOCK_SOURCES),
+    brief_key: aiBriefKeyField,
+    block,
+  });
+
 export const generatedBlockSchema = z.discriminatedUnion('block_type', [
-  z.strictObject({ block_type: z.literal('heading'), source: z.enum(GENERATED_BLOCK_SOURCES), brief_key: aiBriefKeyField, block: aiHeadingBlock }),
-  z.strictObject({ block_type: z.literal('paragraph'), source: z.enum(GENERATED_BLOCK_SOURCES), brief_key: aiBriefKeyField, block: aiParagraphBlock }),
-  z.strictObject({ block_type: z.literal('callout'), source: z.enum(GENERATED_BLOCK_SOURCES), brief_key: aiBriefKeyField, block: aiCalloutBlock }),
-  z.strictObject({ block_type: z.literal('spec_table'), source: z.enum(GENERATED_BLOCK_SOURCES), brief_key: aiBriefKeyField, block: aiSpecTableBlock }),
-  z.strictObject({ block_type: z.literal('warning'), source: z.enum(GENERATED_BLOCK_SOURCES), brief_key: aiBriefKeyField, block: aiWarningBlock }),
-  z.strictObject({ block_type: z.literal('caution'), source: z.enum(GENERATED_BLOCK_SOURCES), brief_key: aiBriefKeyField, block: aiCautionBlock }),
-  z.strictObject({ block_type: z.literal('note'), source: z.enum(GENERATED_BLOCK_SOURCES), brief_key: aiBriefKeyField, block: aiNoteBlock }),
+  generatedBlock('heading', aiHeadingBlock),
+  generatedBlock('paragraph', aiParagraphBlock),
+  generatedBlock('callout', aiCalloutBlock),
+  generatedBlock('spec_table', aiSpecTableBlock),
+  generatedBlock('warning', aiWarningBlock),
+  generatedBlock('caution', aiCautionBlock),
+  generatedBlock('note', aiNoteBlock),
 ]);
 export type GeneratedBlock = z.infer<typeof generatedBlockSchema>;
 
@@ -600,12 +560,3 @@ export const generatedSectionSchema = z.strictObject({
   blocks: z.array(generatedBlockSchema),
 });
 export type GeneratedSection = z.infer<typeof generatedSectionSchema>;
-
-/**
- * Render the section contract to the JSON schema the gateway forces the model to
- * call (`@arther/ai-gateway` does the same internally). Exposed so G2 — and the
- * contract test here — can confirm the schema survives the tool-use conversion.
- */
-export function generationToolJsonSchema(): Record<string, unknown> {
-  return z.toJSONSchema(generatedSectionSchema) as Record<string, unknown>;
-}

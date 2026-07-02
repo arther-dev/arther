@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { setActionItemStatus } from '@arther/db';
+import { isUuid } from '@arther/types';
 import { getSupabaseServer } from '../../../lib/supabase/server';
 
 /**
@@ -10,11 +11,9 @@ import { getSupabaseServer } from '../../../lib/supabase/server';
  * these can't touch another tenant's queue.
  */
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 async function setStatus(formData: FormData, status: 'pending' | 'resolved'): Promise<void> {
   const id = String(formData.get('id') ?? '');
-  if (!UUID_RE.test(id)) return;
+  if (!isUuid(id)) return;
   const supabase = await getSupabaseServer();
   if (!supabase) return;
   await setActionItemStatus(supabase, id, status);
