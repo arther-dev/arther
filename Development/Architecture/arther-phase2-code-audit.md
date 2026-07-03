@@ -24,10 +24,10 @@ Method: same harness as the Phase 1 audit — four quality lenses (reuse, simpli
 
 ### Top gaps, ranked (follow-up work)
 
-1. **Generation + propagation are not durable jobs (G1.2/G6.2)** — both run inline in server actions (`maxDuration = 300` is the only mitigation); `packages/jobs` lists them as "Pending". A deploy or timeout mid-run loses the run (atomic commit prevents corruption, not loss).
-2. **G6.4 half-missing:** `ScalarOverrideReview` and `ChartConfigurationFlag` have tables + RLS but zero writers.
-3. **G6.5:** no git-merge-style accept/modify/dismiss review modal — dashboard items are link + mark-done.
-4. **G6.3:** no UI writes `domain_ownership_config` (unreachable without SQL), and the implemented ladder omits the component-default step the task doc specifies.
+1. ~~**Generation + propagation are not durable jobs (G1.2/G6.2)**~~ **RESOLVED 2026-07-03** — `generate-document` and `propagate-spec-change` are Trigger.dev tasks; the shared `@arther/jobs/generation-runner` serves both the durable path and the keyless inline fallback.
+2. ~~**G6.4 half-missing**~~ **RESOLVED 2026-07-03** — both writers live in the shared propagation core (override items route to the override's setter with an `override_review` dashboard card; chart flags surface on the document page per the spec's not-a-review-item rule).
+3. ~~**G6.5: no accept/modify/dismiss review modal**~~ **RESOLVED 2026-07-03** — the dashboard queue opens a before/after review dialog with Accept / Modify (deep-link) / Dismiss wired to the underlying item statuses per spec §4.5/§5.4.
+4. **G6.3:** ~~no UI writes `domain_ownership_config`~~ **PARTIALLY RESOLVED 2026-07-03** — `/settings/ownership` now manages workspace defaults + per-product overrides. The ladder still omits the component-default step (schema has no component scope; documented divergence).
 5. **G2.6:** no section-level retry; `generation_run_sections.attempt` is dead schema.
 6. **G4.2:** property editors for 12/20 block types; most non-prose types can't be inserted by hand.
 7. **Quality Standards inert (G0.5/G2.2):** constraints stored but never injected (the prompt plumbing existed unwired) nor evaluated advisory at review.
@@ -66,7 +66,7 @@ Simplification / dead code:
 
 ## 3. Findings noted, not fixed (and why)
 
-- **Brief/placeholder references are written outside the atomic commit by array-index alignment — at two call sites.** The 0018 RPC writes spec references transactionally but silently drops `briefKey`/`placeholderBriefKey`; callers re-load the tree and zip `blocks[i] → committed[i]`. The right fix is extending the RPC to take and write them in the same transaction (or return ordered block ids) — a migration + contract change, filed as follow-up rather than patched. The `generate-variants` task already carries an "unmappable blocks" guard, i.e. the fragility is known.
+- **RESOLVED 2026-07-03** (migration 0032: the RPC writes brief/placeholder references transactionally and returns ordered block ids; both callers dropped the index alignment). Original finding: **brief/placeholder references were written outside the atomic commit by array-index alignment — at two call sites.** The 0018 RPC writes spec references transactionally but silently drops `briefKey`/`placeholderBriefKey`; callers re-load the tree and zip `blocks[i] → committed[i]`. The right fix is extending the RPC to take and write them in the same transaction (or return ordered block ids) — a migration + contract change, filed as follow-up rather than patched. The `generate-variants` task already carries an "unmappable blocks" guard, i.e. the fragility is known.
 - **Four divergent rich-text traversals** (`blockPlainText`, `mapBlockText`, `rewriteSpecTokens`, `blockSpecFieldIds`): accordion/wizard prose and media captions are rewritten by propagation but never reach `blocks.text_content`, so workspace search and find/replace can't see them. The deep fix is one visitor with plain-text/find-replace/rewrite as folds — a behavior-changing refactor (search coverage widens) that deserves its own PR.
 - **StatusPill adoption:** three Phase-2 surfaces hand-roll `import-status--*` pills whose modifiers don't exist in CSS (so lifecycle pills render base-styled) while the DS `StatusPill` sits unused. Needs its status axis extended + a visual pass — deferred as a UI change, not a cleanup.
 - **Editor canvas calls the document-scope renderer per block** (duplicate `br-block-0` DOM ids; `toc` previews empty in edit mode) — wants a per-block renderer entry point; UI refactor, deferred.

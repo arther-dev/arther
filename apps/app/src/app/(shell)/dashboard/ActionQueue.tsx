@@ -7,13 +7,15 @@ import {
   type ActionItemStats,
 } from '@arther/types';
 import { reopenActionItemAction, resolveActionItemAction } from './action-item-actions';
+import { ReviewLauncher } from './ReviewModal';
 
 /**
  * G6.5 — the personal action queue: a stat-tile row + typed cards grouped by
  * type (urgency order, newest-first within), each with its owning-surface link
  * and a resolve/reopen control. The grouping/ordering/routing logic is pure in
- * `@arther/types`; this renders it. The full git-diff review modal and inline
- * override editor (IA §6) are follow-ups gated on G6.4.
+ * `@arther/types`; this renders it. Pending section and override reviews open
+ * the git-merge-style review modal (accept/modify/dismiss, `ReviewModal`)
+ * instead of the plain link — the modal carries the deep link.
  */
 
 const DATE_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
@@ -82,9 +84,17 @@ export function ActionQueue({
                     {item.context ? <p className="specs-grid__meta">{item.context}</p> : null}
                   </div>
                   <div className="dash-card__actions">
-                    <Link className="ui-btn ui-btn--secondary ui-btn--sm" href={actionItemHref(item)}>
-                      {actionItemCtaLabel(item.type)}
-                    </Link>
+                    {!resolved &&
+                    (item.type === 'section_review' || item.type === 'override_review') ? (
+                      <ReviewLauncher item={item} />
+                    ) : (
+                      <Link
+                        className="ui-btn ui-btn--secondary ui-btn--sm"
+                        href={actionItemHref(item)}
+                      >
+                        {actionItemCtaLabel(item.type)}
+                      </Link>
+                    )}
                     <form action={resolved ? reopenActionItemAction : resolveActionItemAction}>
                       <input type="hidden" name="id" value={item.id} />
                       <button type="submit" className="ui-btn ui-btn--ghost ui-btn--sm">

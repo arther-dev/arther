@@ -16,10 +16,14 @@ import { adminClient, createAuthUser, expectDenied, uniqueSlug, userClient } fro
 
 let admin: Sql;
 let owner: Sql;
+let adminMember: Sql;
 let member: Sql;
+let viewer: Sql;
 let stranger: Sql;
 let ownerId: string;
+let adminMemberId: string;
 let memberId: string;
+let viewerId: string;
 let strangerId: string;
 let ws: string;
 let productId: string;
@@ -28,17 +32,24 @@ beforeAll(async () => {
   admin = adminClient();
   const run = crypto.randomUUID().slice(0, 8);
   ownerId = await createAuthUser(admin, `do-owner-${run}@example.com`);
+  adminMemberId = await createAuthUser(admin, `do-admin-${run}@example.com`);
   memberId = await createAuthUser(admin, `do-member-${run}@example.com`);
+  viewerId = await createAuthUser(admin, `do-viewer-${run}@example.com`);
   strangerId = await createAuthUser(admin, `do-stranger-${run}@example.com`);
   owner = await userClient(ownerId);
+  adminMember = await userClient(adminMemberId);
   member = await userClient(memberId);
+  viewer = await userClient(viewerId);
   stranger = await userClient(strangerId);
 
   ws = (await owner`select public.create_workspace('Ownership', ${uniqueSlug('do')}) as id`)[0]!
     .id as string;
   await owner`
     insert into public.workspace_members (workspace_id, user_id, role, invited_by)
-    values (${ws}, ${memberId}, 'member', ${ownerId})
+    values
+      (${ws}, ${adminMemberId}, 'admin', ${ownerId}),
+      (${ws}, ${memberId}, 'member', ${ownerId}),
+      (${ws}, ${viewerId}, 'viewer', ${ownerId})
   `;
   await stranger`select public.create_workspace('Elsewhere', ${uniqueSlug('dox')})`;
 
@@ -52,7 +63,9 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await owner?.end();
+  await adminMember?.end();
   await member?.end();
+  await viewer?.end();
   await stranger?.end();
   await admin?.end();
 });
@@ -115,6 +128,46 @@ describe('domain_ownership_config (G6.3)', () => {
         insert into public.domain_ownership_config
           (workspace_id, field_category, product_id, owner_user_id, set_by)
         values (${ws}, 'Mechanical', null, ${memberId}, ${memberId})
+      `,
+    );
+  });
+
+  it('an admin-role member replaces an owner via the update arm of the upsert', async () => {
+    // The @arther/db setDomainOwner upsert: the partial-unique index forbids a
+    // second default row, so "replace" is an UPDATE of the matching scope row.
+    await adminMember`
+      update public.domain_ownership_config
+      set owner_user_id = ${adminMemberId}, set_by = ${adminMemberId}, set_at = now()
+      where workspace_id = ${ws} and field_category = 'Electrical' and product_id is null
+    `;
+    const rows = await member`
+      select owner_user_id from public.domain_ownership_config
+      where workspace_id = ${ws} and field_category = 'Electrical' and product_id is null
+    `;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.owner_user_id).toBe(adminMemberId);
+    // And an admin can insert a fresh scope (the insert arm).
+    await adminMember`
+      insert into public.domain_ownership_config
+        (workspace_id, field_category, product_id, owner_user_id, set_by)
+      values (${ws}, 'Thermal', null, ${memberId}, ${adminMemberId})
+    `;
+    await adminMember`
+      delete from public.domain_ownership_config
+      where workspace_id = ${ws} and field_category = 'Thermal' and product_id is null
+    `;
+  });
+
+  it('a viewer reads the matrix but cannot write it', async () => {
+    const seen = await viewer`
+      select field_category from public.domain_ownership_config where workspace_id = ${ws}
+    `;
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    await expectDenied(
+      () => viewer`
+        insert into public.domain_ownership_config
+          (workspace_id, field_category, product_id, owner_user_id, set_by)
+        values (${ws}, 'Compliance', null, ${viewerId}, ${viewerId})
       `,
     );
   });

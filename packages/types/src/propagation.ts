@@ -290,6 +290,36 @@ export function planFieldPropagation(input: {
   return { blockUpdates, reviewSections };
 }
 
+// --- G6.4 — chart configuration flags (pure diff) ------------------------------
+
+/**
+ * G6.4 — the column ids a `table` field LOST between two values (old − new).
+ * A chart configured against a removed column is silently broken; the DB layer
+ * turns each removed id into a `chart_configuration_flags` row per chart block
+ * bound to the field (spec §3.1: a configuration flag, not a review item — it
+ * routes to the document owner in the editor, not the dashboard). Defensive
+ * against non-table / malformed JSONB shapes: anything without a `columns`
+ * array on both sides diffs to []. Added columns never flag.
+ */
+export function removedTableColumnIds(oldValue: unknown, newValue: unknown): string[] {
+  const columnIds = (value: unknown): string[] | null => {
+    if (!value || typeof value !== 'object') return null;
+    const columns = (value as { columns?: unknown }).columns;
+    if (!Array.isArray(columns)) return null;
+    const out: string[] = [];
+    for (const column of columns) {
+      const id = (column as { id?: unknown } | null)?.id;
+      if (typeof id === 'string') out.push(id);
+    }
+    return out;
+  };
+  const oldIds = columnIds(oldValue);
+  const newIds = columnIds(newValue);
+  if (!oldIds || !newIds) return [];
+  const kept = new Set(newIds);
+  return oldIds.filter((id) => !kept.has(id));
+}
+
 // --- G6.2b — batch (import) coalescing ---------------------------------------
 
 /** One propagated field's review sections for a document, tagged with its diff. */

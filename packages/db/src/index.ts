@@ -318,9 +318,24 @@ export {
   type WorkspaceHealth,
 } from './analytics';
 export {
+  clearDomainOwner,
+  listDomainOwnership,
   resolveDomainOwnersForDocument,
+  setDomainOwner,
+  type DomainOwnershipRow,
   type ResolvedCategoryOwner,
 } from './domain-ownership';
+export {
+  getOverrideReviewContext,
+  getSectionReviewContext,
+  listChartFlagsForDocument,
+  resolveOverrideReview,
+  resolveSectionReview,
+  type ChartConfigurationFlagRow,
+  type FieldChangeDiffView,
+  type OverrideReviewContext,
+  type SectionReviewContext,
+} from './review-items';
 export {
   propagateFieldChange,
   propagateImportBatch,

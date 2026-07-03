@@ -219,6 +219,17 @@ export default async function SettingsPage() {
 
         {canManage ? (
           <section className="specs-section">
+            <h2 className="specs-section__title">Domain ownership</h2>
+            <p className="specs-grid__meta">
+              <Link href="/settings/ownership">Domain ownership</Link> — which engineer reviews
+              each spec category when a change flags document prose, workspace-wide and per
+              product.
+            </p>
+          </section>
+        ) : null}
+
+        {canManage ? (
+          <section className="specs-section">
             <h2 className="specs-section__title">Quality standards</h2>
             <p className="specs-grid__meta">
               <Link href="/settings/quality-standards">Quality standards</Link> — the editorial

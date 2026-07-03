@@ -904,3 +904,66 @@ body {
   gap: var(--space-sm);
   flex-shrink: 0;
 }
+
+/* --- Review modal (G6.5 — git-merge-style accept/modify/dismiss) --- */
+.dash-modal__backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-xl);
+  z-index: 50;
+}
+.dash-modal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  width: min(640px, 100%);
+  max-height: min(80vh, 720px);
+  overflow-y: auto;
+  padding: var(--space-xl);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+.dash-modal__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-md);
+}
+.dash-modal__title {
+  font: var(--type-title);
+  color: var(--text-primary);
+  margin: 0;
+}
+.dash-modal__diffs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.dash-modal__diff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  padding: var(--space-sm) var(--space-md);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.dash-modal__change {
+  font: var(--type-body);
+  color: var(--text-primary);
+}
+.dash-modal__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
