@@ -1,10 +1,16 @@
 import Link from 'next/link';
 import { roleAllows } from '@arther/authz';
-import { getActiveWorkspace, listDomainOwnership, listMembers, listProducts } from '@arther/db';
+import {
+  getActiveWorkspace,
+  listComponents,
+  listDomainOwnership,
+  listMembers,
+  listProducts,
+} from '@arther/db';
 import { AppShell, EmptyState } from '@arther/ui';
 import { getSupabaseServer } from '../../../../lib/supabase/server';
 import { CATEGORIES } from '../../specs/shared';
-import { DefaultOwnershipTable, ProductOverrides } from './OwnershipForms';
+import { DefaultOwnershipTable, ScopedOwners } from './OwnershipForms';
 
 /**
  * G6.3 — Settings → Domain ownership (spec §3.4): the workspace-level matrix
@@ -55,10 +61,11 @@ export default async function DomainOwnershipPage() {
     );
   }
 
-  const [entries, members, products] = await Promise.all([
+  const [entries, members, products, components] = await Promise.all([
     listDomainOwnership(supabase, workspace.id),
     listMembers(supabase, workspace.id),
     listProducts(supabase, workspace.id),
+    listComponents(supabase, workspace.id),
   ]);
   // Custom categories may exist on fields already — show any configured
   // category the seeded list doesn't cover so its owner stays editable.
@@ -77,9 +84,10 @@ export default async function DomainOwnershipPage() {
         <h1 className="specs-title">Domain ownership</h1>
         <p className="specs-grid__meta">
           When a spec change flags document prose for review, the review item routes to the
-          category&apos;s owner: product-specific owner first, then the workspace default here,
-          then the document owner, then a workspace admin. Leaving everything unassigned is fine —
-          reviews go to the document owner.
+          category&apos;s owner: product-specific owner first, then the changed field&apos;s
+          component default, then the workspace default here, then the document owner, then a
+          workspace admin. Leaving everything unassigned is fine — reviews go to the document
+          owner.
         </p>
 
         <section className="specs-section">
@@ -95,13 +103,30 @@ export default async function DomainOwnershipPage() {
         <section className="specs-section">
           <h2 className="specs-section__title">Product-specific owners</h2>
           <p className="specs-grid__meta">
-            A product-specific owner takes precedence over the workspace default for that
-            category. Clearing one reverts the product to the default.
+            A product-specific owner takes precedence over everything else for that category.
+            Clearing one reverts the product to the next ladder step.
           </p>
-          <ProductOverrides
+          <ScopedOwners
+            scope="product"
             categories={categories}
             members={memberOptions}
-            products={products.map((p) => ({ id: p.id, name: p.name }))}
+            options={products.map((p) => ({ id: p.id, name: p.name }))}
+            entries={entries}
+          />
+        </section>
+
+        <section className="specs-section">
+          <h2 className="specs-section__title">Component defaults</h2>
+          <p className="specs-grid__meta">
+            When the changed field belongs to a shared component, its component default outranks
+            the workspace default — the engineer who owns the component reviews its fields
+            wherever they surface (0033 ladder step).
+          </p>
+          <ScopedOwners
+            scope="component"
+            categories={categories}
+            members={memberOptions}
+            options={components.map((c) => ({ id: c.id, name: c.name }))}
             entries={entries}
           />
         </section>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -11,17 +11,26 @@ import {
 } from '@arther/types';
 import { getRunStatusAction, retrySectionAction } from './actions';
 import type { RunStatusView } from './run-status';
+import { useRunRealtime } from './useRunRealtime';
 
 /**
  * G2.8 — the live generation-status surface. Renders a run's section-by-section
- * progress and, while the run is still running, polls `getRunStatusAction` so the
- * statuses advance without a manual refresh (the documented poll fallback; a
- * Supabase Realtime push can later kick the same refetch for instant updates).
+ * progress and keeps it advancing without a manual refresh. Two signals drive
+ * the refresh, both funnelled through the same RLS-scoped server action
+ * (`getRunStatusAction` — socket payloads are never trusted or rendered):
+ *
+ *  - G1.4 Realtime wake signal (`useRunRealtime`): a postgres_changes event on
+ *    the run or its sections triggers an immediate re-read. Env-gated on the
+ *    NEXT_PUBLIC Supabase keys; a "Live" dot shows while connected.
+ *  - Polling: every 2s when Realtime isn't connected (today's behavior,
+ *    unchanged fallback), relaxed to a 15s safety net while it is.
+ *
  * When a run the user is *watching* finishes successfully, it opens straight into
  * the editor — "opens into the editor on completion". Revisiting an
  * already-finished run just shows the result, with the editor one click away.
  */
-const POLL_MS = 2000;
+const POLL_MS = 2000; // Realtime absent — polling is the only signal.
+const LIVE_POLL_MS = 15000; // Realtime connected — poll is just a safety net.
 
 const HEADING: Record<RunStatusView['status'], string> = {
   succeeded: 'Draft created',
@@ -52,6 +61,15 @@ export function RunStatus({
   // the editor on completion — revisiting a finished run must not yank the user.
   const watchedRef = useRef(!isTerminalRunStatus(initial.status));
 
+  const refresh = useCallback(async () => {
+    const next = await getRunStatusAction(runId);
+    if (next) setView(next);
+  }, [runId]);
+
+  // G1.4 — Realtime poke → immediate re-read through the server action. The
+  // subscription tears down once the run is terminal (runId → null).
+  const { live } = useRunRealtime(shouldPollRun(view.status) ? runId : null, refresh);
+
   async function retrySection(sectionId: string) {
     setRetryingId(sectionId);
     setRetryError(null);
@@ -75,12 +93,12 @@ export function RunStatus({
     const id = setInterval(async () => {
       const next = await getRunStatusAction(runId);
       if (active && next) setView(next);
-    }, POLL_MS);
+    }, live ? LIVE_POLL_MS : POLL_MS);
     return () => {
       active = false;
       clearInterval(id);
     };
-  }, [view.status, view.documentId, runId, router]);
+  }, [view.status, view.documentId, runId, router, live]);
 
   const progress = summarizeRunProgress(view.sections);
   const { status } = view;
@@ -106,6 +124,9 @@ export function RunStatus({
             : status === 'running'
               ? '…'
               : '.'}
+          {live && status === 'running' ? (
+            <span title="Realtime connected — updates arrive instantly"> · ● Live</span>
+          ) : null}
         </p>
       )}
 

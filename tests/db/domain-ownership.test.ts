@@ -6,10 +6,12 @@ import { adminClient, createAuthUser, expectDenied, uniqueSlug, userClient } fro
  * G6.3 probes — `domain_ownership_config`: the matrix the four-step owner
  * fallback reads (spec §3.4). The resolution *logic* is unit-tested in
  * `@arther/types`; this proves the schema invariants the resolver leans on:
- *   • singular owner per category at workspace-default scope, and per
- *     (category, product) at product scope (the partial-unique indexes);
- *   • a product override may coexist with a workspace default for the same
- *     category (distinct scopes);
+ *   • singular owner per category at workspace-default scope, per
+ *     (category, product) at product scope, and per (category, component) at
+ *     component scope (the 0006 + 0033 partial-unique indexes);
+ *   • a product override, a component default (0033), and a workspace default
+ *     may coexist for the same category (distinct scopes) — but a single row
+ *     can never carry both scopes (`doc_single_scope`);
  *   • it is a Settings surface — owner/admin write, members read, strangers
  *     see nothing (0006 `doc_read` / `doc_write`).
  */
@@ -27,6 +29,7 @@ let viewerId: string;
 let strangerId: string;
 let ws: string;
 let productId: string;
+let componentId: string;
 
 beforeAll(async () => {
   admin = adminClient();
@@ -57,6 +60,12 @@ beforeAll(async () => {
     await owner`
       insert into public.products (workspace_id, name, created_by)
       values (${ws}, 'Inverter X', ${ownerId}) returning id
+    `
+  )[0]!.id as string;
+  componentId = (
+    await owner`
+      insert into public.components (workspace_id, name, created_by)
+      values (${ws}, 'Stator', ${ownerId}) returning id
     `
   )[0]!.id as string;
 });
@@ -114,6 +123,42 @@ describe('domain_ownership_config (G6.3)', () => {
         insert into public.domain_ownership_config
           (workspace_id, field_category, product_id, owner_user_id, set_by)
         values (${ws}, 'Electrical', ${productId}, ${memberId}, ${ownerId})
+      `,
+    );
+  });
+
+  it('a component default coexists with the other scopes for the same category (0033)', async () => {
+    const rows = await owner`
+      insert into public.domain_ownership_config
+        (workspace_id, field_category, component_id, owner_user_id, set_by)
+      values (${ws}, 'Electrical', ${componentId}, ${memberId}, ${ownerId})
+      returning id, product_id, component_id
+    `;
+    expect(rows[0]!.product_id).toBeNull();
+    expect(rows[0]!.component_id).toBe(componentId);
+    const all = await owner`
+      select product_id, component_id from public.domain_ownership_config
+      where workspace_id = ${ws} and field_category = 'Electrical'
+    `;
+    expect(all).toHaveLength(3); // default + product override + component default
+  });
+
+  it('a second default for the same (category, component) is rejected (singular)', async () => {
+    await expectDenied(
+      () => owner`
+        insert into public.domain_ownership_config
+          (workspace_id, field_category, component_id, owner_user_id, set_by)
+        values (${ws}, 'Electrical', ${componentId}, ${ownerId}, ${ownerId})
+      `,
+    );
+  });
+
+  it('a row can never carry both scopes at once (doc_single_scope)', async () => {
+    await expectDenied(
+      () => owner`
+        insert into public.domain_ownership_config
+          (workspace_id, field_category, product_id, component_id, owner_user_id, set_by)
+        values (${ws}, 'Mechanical', ${productId}, ${componentId}, ${ownerId}, ${ownerId})
       `,
     );
   });

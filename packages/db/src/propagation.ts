@@ -19,7 +19,7 @@ import {
 } from '@arther/types';
 import { scopedServiceQuery, type WorkspaceScope } from './guard';
 import { loadRevisionBlocks, updateBlock } from './documents';
-import { resolveDomainOwnersForDocument } from './domain-ownership';
+import { categoryOwnerKey, resolveDomainOwnersForDocument } from './domain-ownership';
 
 /**
  * G6.2 — two-speed propagation (Smart Spec Tracking, architecture §5.2). After a
@@ -303,7 +303,7 @@ async function flagOverrideReviews(
     const [cfgRes, wsRes] = await Promise.all([
       service
         .from('domain_ownership_config')
-        .select('field_category, product_id, owner_user_id')
+        .select('field_category, product_id, component_id, owner_user_id')
         .eq('workspace_id', workspaceId)
         .in('field_category', categories),
       service.from('workspaces').select('owner_id').eq('id', workspaceId).single(),
@@ -313,6 +313,7 @@ async function flagOverrideReviews(
     config = (cfgRes.data ?? []).map((r) => ({
       fieldCategory: r.field_category as string,
       productId: (r.product_id as string | null) ?? null,
+      componentId: (r.component_id as string | null) ?? null,
       ownerUserId: r.owner_user_id as string,
     }));
     workspaceOwnerId = (wsRes.data?.owner_id as string | null) ?? null;
@@ -324,6 +325,7 @@ async function flagOverrideReviews(
       resolveDomainOwner({
         category: ctx.field.category,
         productId: override.product_id,
+        componentId: ctx.field.component_id,
         documentOwnerId: null,
         workspaceOwnerId,
         config,
@@ -412,10 +414,14 @@ async function applyDocumentPropagation(
     .is('archived_at', null);
   const published = (snapshotCount ?? 0) > 0;
 
-  // Resolve owners for every category this document's changed fields touch.
-  const categories = [...new Set([...perField.keys()].map((fid) => ctxByField.get(fid)!.field.category))];
+  // Resolve owners for every (category, owning component) this document's
+  // changed fields touch — the component feeds the G6.3 component-default step.
+  const targets = [...perField.keys()].map((fid) => ({
+    category: ctxByField.get(fid)!.field.category,
+    componentId: ctxByField.get(fid)!.field.component_id,
+  }));
   const owners = published
-    ? await resolveDomainOwnersForDocument(service, documentId as DocumentId, categories)
+    ? await resolveDomainOwnersForDocument(service, documentId as DocumentId, targets)
     : null;
 
   const rows = await loadRevisionBlocks(service, revisionId as DocumentRevisionId);
@@ -433,7 +439,8 @@ async function applyDocumentPropagation(
       category,
       replacement: { fieldVersionId: ctx.field.current_version_id, displayValue: ctx.newDisplay },
       published,
-      ownerForCategory: owners?.get(category)?.ownerUserId ?? null,
+      ownerForCategory:
+        owners?.get(categoryOwnerKey(category, ctx.field.component_id))?.ownerUserId ?? null,
       defaultSection: doc.title as string,
     });
 

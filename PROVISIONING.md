@@ -82,6 +82,13 @@ connectors attached. Closing all three closes milestone **M1**'s infrastructure 
 8. **Launch gate (before external/EU users):** publish/link `/privacy` + `/terms` (routes now
    scaffolded — swap in legal copy), `SENTRY_AUTH_TOKEN` on Vercel Preview, a cookie-consent
    banner (EU decision), and custom domains off `*.vercel.app`.
+9. **Realtime generation progress (optional, G1.4).** Set `NEXT_PUBLIC_SUPABASE_URL` +
+   `NEXT_PUBLIC_SUPABASE_ANON_KEY` on Vercel `arther-app` — the **same values** as
+   `SUPABASE_URL`/`SUPABASE_ANON_KEY` (the anon key is a public RLS-guarded client key, so
+   nothing secret enters the bundle). Absent, generation progress falls back to 2s polling —
+   fully functional, just not instant. Migration 0034 must be applied (adds the run tables to
+   the `supabase_realtime` publication). **Verify:** the run-status page shows a "● Live" dot
+   while a generation is running.
 
 ## Status — executed 2026-06-11 (agent session, MCP connectors)
 

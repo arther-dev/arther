@@ -27,13 +27,13 @@ Method: same harness as the Phase 1 audit — four quality lenses (reuse, simpli
 1. ~~**Generation + propagation are not durable jobs (G1.2/G6.2)**~~ **RESOLVED 2026-07-03** — `generate-document` and `propagate-spec-change` are Trigger.dev tasks; the shared `@arther/jobs/generation-runner` serves both the durable path and the keyless inline fallback.
 2. ~~**G6.4 half-missing**~~ **RESOLVED 2026-07-03** — both writers live in the shared propagation core (override items route to the override's setter with an `override_review` dashboard card; chart flags surface on the document page per the spec's not-a-review-item rule).
 3. ~~**G6.5: no accept/modify/dismiss review modal**~~ **RESOLVED 2026-07-03** — the dashboard queue opens a before/after review dialog with Accept / Modify (deep-link) / Dismiss wired to the underlying item statuses per spec §4.5/§5.4.
-4. **G6.3:** ~~no UI writes `domain_ownership_config`~~ **PARTIALLY RESOLVED 2026-07-03** — `/settings/ownership` now manages workspace defaults + per-product overrides. The ladder still omits the component-default step (schema has no component scope; documented divergence).
-5. **G2.6:** no section-level retry; `generation_run_sections.attempt` is dead schema.
-6. **G4.2:** property editors for 12/20 block types; most non-prose types can't be inserted by hand.
-7. **Quality Standards inert (G0.5/G2.2):** constraints stored but never injected (the prompt plumbing existed unwired) nor evaluated advisory at review.
-8. **G2.2:** component briefs never reach generation — only the product brief is loaded, despite G0.6's graph mirror existing precisely for that.
-9. **G1.4:** no Realtime progress (2s polling), and inline-await means the live view usually shows a terminal state.
-10. **G5.1:** no proactive presence banner; `lastEditedBy` is captured but never displayed.
+4. ~~**G6.3**~~ **RESOLVED 2026-07-04** — `/settings/ownership` manages all three scopes, and migration 0033 adds the component scope so the ladder is the task doc's full order: product override ▸ component default ▸ workspace default ▸ document owner (▸ admin backstop).
+5. ~~**G2.6: no section-level retry**~~ **RESOLVED 2026-07-04** — `retrySectionAction` regenerates a failed section of a partial run through the shared contract, splices blocks + references into the draft, bumps `attempt` honestly on every pass, and flips the run to succeeded when the last failure clears.
+6. ~~**G4.2**~~ **RESOLVED 2026-07-04** — property editors for all 20 types (read-only fallback where the inspector can't faithfully edit rich children); 18 types hand-insertable via a grouped picker (chart deferred pending a table-field picker).
+7. ~~**Quality Standards inert (G0.5/G2.2)**~~ **RESOLVED 2026-07-04** — type/section constraints feed the cached prompt prefix across all three generation paths, and a pure evaluator surfaces advisory-only Quality notes on documents in review.
+8. ~~**G2.2: component briefs never reach generation**~~ **RESOLVED 2026-07-04** — the runner loads attached components' briefs in parallel, labels their fragments in the prompt, and attributes brief references to the right brief row.
+9. ~~**G1.4: no Realtime progress**~~ **RESOLVED 2026-07-04** — migration 0034 + an env-gated postgres_changes wake signal (data path stays the RLS-scoped server action); polling remains the fallback and relaxes to a safety net when live. (The inline-await half was already fixed by the durable-first #162.)
+10. ~~**G5.1**~~ **RESOLVED 2026-07-04** — save conflicts name the other editor, and a dismissible advisory banner surfaces recent same-document edits by another member.
 
 Also noted: the §10 session log claims G1.2/G6.4/G6.5 more completely than the code supports — this report is the corrective record.
 

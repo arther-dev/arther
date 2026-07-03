@@ -20,7 +20,7 @@ export interface MemberOption {
   label: string;
 }
 
-export interface ProductOption {
+export interface ScopeOption {
   id: string;
   name: string;
 }
@@ -28,6 +28,8 @@ export interface ProductOption {
 export interface OwnershipEntry {
   fieldCategory: string;
   productId: string | null;
+  /** Component-default scope (0033). null = not component-scoped. */
+  componentId: string | null;
   ownerUserId: string;
 }
 
@@ -128,7 +130,9 @@ export function DefaultOwnershipTable({
   productCount: number;
 }) {
   const defaults = new Map(
-    entries.filter((e) => e.productId === null).map((e) => [e.fieldCategory, e.ownerUserId]),
+    entries
+      .filter((e) => e.productId === null && e.componentId === null)
+      .map((e) => [e.fieldCategory, e.ownerUserId]),
   );
   const overrideCounts = new Map<string, number>();
   for (const e of entries) {
@@ -162,38 +166,46 @@ export function DefaultOwnershipTable({
   );
 }
 
-/** The per-product override list + the add-override form (spec §3.4). */
-export function ProductOverrides({
+/**
+ * A scoped-owner list + add form, shared by the product-override and
+ * component-default sections (spec §3.4 + the 0033 ladder step) — the two
+ * differ only in which entity scopes the row and the form field it posts.
+ */
+export function ScopedOwners({
+  scope,
   categories,
   members,
-  products,
+  options,
   entries,
 }: {
+  scope: 'product' | 'component';
   categories: string[];
   members: MemberOption[];
-  products: ProductOption[];
+  options: ScopeOption[];
   entries: OwnershipEntry[];
 }) {
   const [addState, addAction, addPending] = useActionState(setDomainOwnerAction, EMPTY);
   const [clearState, clearAction, clearPending] = useActionState(clearDomainOwnerAction, EMPTY);
-  const overrides = entries.filter((e) => e.productId !== null);
-  const productName = new Map(products.map((p) => [p.id, p.name]));
+  const scopeId = (e: OwnershipEntry) => (scope === 'product' ? e.productId : e.componentId);
+  const scoped = entries.filter((e) => scopeId(e) !== null);
+  const optionName = new Map(options.map((o) => [o.id, o.name]));
   const memberLabel = new Map(members.map((m) => [m.userId, m.label]));
+  const noun = scope === 'product' ? 'Product' : 'Component';
 
   return (
     <>
-      {overrides.length > 0 ? (
-        <ul className="specs-form" aria-label="Product-specific owners">
-          {overrides.map((o) => (
-            <li key={`${o.fieldCategory}:${o.productId}`} className="specs-release">
-              <span>{productName.get(o.productId!) ?? 'Product'}</span>
+      {scoped.length > 0 ? (
+        <ul className="specs-form" aria-label={`${noun}-specific owners`}>
+          {scoped.map((o) => (
+            <li key={`${o.fieldCategory}:${scopeId(o)}`} className="specs-release">
+              <span>{optionName.get(scopeId(o)!) ?? noun}</span>
               <span className="specs-release__tag">{o.fieldCategory}</span>
               <span className="specs-grid__meta">
                 {memberLabel.get(o.ownerUserId) ?? 'Unknown member'}
               </span>
               <form action={clearAction}>
                 <input type="hidden" name="category" value={o.fieldCategory} />
-                <input type="hidden" name="product" value={o.productId!} />
+                <input type="hidden" name={scope} value={scopeId(o)!} />
                 <button
                   type="submit"
                   className="ui-btn ui-btn--ghost ui-btn--sm"
@@ -207,7 +219,9 @@ export function ProductOverrides({
         </ul>
       ) : (
         <p className="specs-grid__meta">
-          No product-specific owners — every product uses the workspace defaults above.
+          {scope === 'product'
+            ? 'No product-specific owners — every product uses the fallback ladder.'
+            : 'No component defaults — component-owned fields use the workspace defaults above.'}
         </p>
       )}
       {clearState.error ? (
@@ -216,13 +230,13 @@ export function ProductOverrides({
         </p>
       ) : null}
 
-      {products.length > 0 ? (
+      {options.length > 0 ? (
         <form action={addAction} className="specs-form--row">
-          <select name="product" className="ui-field__input" defaultValue="" aria-label="Product">
+          <select name={scope} className="ui-field__input" defaultValue="" aria-label={noun}>
             <option value="" disabled>
-              Product…
+              {noun}…
             </option>
-            {products.map((p) => (
+            {options.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>
@@ -238,13 +252,13 @@ export function ProductOverrides({
               </option>
             ))}
           </select>
-          <OwnerSelect id="own-add-override" members={members} />
+          <OwnerSelect id={`own-add-${scope}`} members={members} />
           <button type="submit" className="ui-btn ui-btn--primary ui-btn--sm" disabled={addPending}>
             Set owner
           </button>
         </form>
       ) : (
-        <p className="specs-grid__meta">Create a product to add product-specific owners.</p>
+        <p className="specs-grid__meta">Create a {scope} to add {scope}-specific owners.</p>
       )}
       {addState.error ? (
         <p className="ui-field__error" role="status">
