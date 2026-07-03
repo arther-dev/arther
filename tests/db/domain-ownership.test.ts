@@ -180,14 +180,18 @@ describe('domain_ownership_config (G6.3)', () => {
   it('an admin-role member replaces an owner via the update arm of the upsert', async () => {
     // The @arther/db setDomainOwner upsert: the partial-unique index forbids a
     // second default row, so "replace" is an UPDATE of the matching scope row.
+    // Post-0033 the workspace default is "no scope at all" — `product_id is
+    // null` alone would also match the component default seeded above.
     await adminMember`
       update public.domain_ownership_config
       set owner_user_id = ${adminMemberId}, set_by = ${adminMemberId}, set_at = now()
-      where workspace_id = ${ws} and field_category = 'Electrical' and product_id is null
+      where workspace_id = ${ws} and field_category = 'Electrical'
+        and product_id is null and component_id is null
     `;
     const rows = await member`
       select owner_user_id from public.domain_ownership_config
-      where workspace_id = ${ws} and field_category = 'Electrical' and product_id is null
+      where workspace_id = ${ws} and field_category = 'Electrical'
+        and product_id is null and component_id is null
     `;
     expect(rows).toHaveLength(1);
     expect(rows[0]!.owner_user_id).toBe(adminMemberId);
