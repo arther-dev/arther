@@ -10,6 +10,8 @@ import {
   richTextContentSchema,
   textMarkSchema,
   INSERTABLE_BLOCK_TYPES,
+  INSERTABLE_BLOCK_GROUPS,
+  PRODUCT_SCOPED_INSERTABLE_TYPES,
   defaultBlockContent,
   insertableBlockLabel,
 } from './block-content';
@@ -217,11 +219,23 @@ describe('generation tool-use contract', () => {
 describe('manual block insertion (G4.6)', () => {
   it('every insertable default is a valid BlockContent of the requested type', () => {
     for (const type of INSERTABLE_BLOCK_TYPES) {
-      const content = defaultBlockContent(type);
+      const content = defaultBlockContent(type, { productId: 'p1' });
       expect(content.type).toBe(type);
       const parsed = blockContentSchema.safeParse(content);
       expect(parsed.success, `${type} default should pass blockContentSchema`).toBe(true);
     }
+  });
+
+  it('product-scoped defaults do not validate without a productId', () => {
+    for (const type of PRODUCT_SCOPED_INSERTABLE_TYPES) {
+      expect(blockContentSchema.safeParse(defaultBlockContent(type)).success).toBe(false);
+    }
+  });
+
+  it('the picker groups cover every insertable type exactly once', () => {
+    const grouped = INSERTABLE_BLOCK_GROUPS.flatMap((g) => g.types);
+    expect([...grouped].sort()).toEqual([...INSERTABLE_BLOCK_TYPES].sort());
+    expect(new Set(grouped).size).toBe(grouped.length);
   });
 
   it('gives a human label for each insertable type', () => {

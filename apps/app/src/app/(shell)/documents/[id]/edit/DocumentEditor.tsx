@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { BlockRenderer, buildOutline } from '@arther/block-renderer';
 import {
   countMatchesInBlock,
-  INSERTABLE_BLOCK_TYPES,
+  INSERTABLE_BLOCK_GROUPS,
   insertableBlockLabel,
   rangeSelection,
   REGENERATABLE_BLOCK_TYPES,
@@ -67,6 +67,7 @@ export function DocumentEditor({
   staleBriefBlockIds = [],
   resolved,
   blocks: initialBlocks,
+  presence = null,
 }: {
   documentId: string;
   revisionId: string;
@@ -78,6 +79,8 @@ export function DocumentEditor({
   staleBriefBlockIds?: string[];
   resolved?: SpecFieldResolution;
   blocks: EditorBlock[];
+  /** G5.1 — load-time presence advisory: another member edited blocks recently. */
+  presence?: { name: string; minutesAgo: number } | null;
 }) {
   const staleSet = useMemo(() => new Set(staleBlockIds), [staleBlockIds]);
   const briefStaleSet = useMemo(() => new Set(staleBriefBlockIds), [staleBriefBlockIds]);
@@ -110,7 +113,11 @@ export function DocumentEditor({
   // block-level keep-mine / use-theirs choice). Untracked blocks (just inserted,
   // pasted, or regenerated) save unconditionally and re-establish their token.
   const versions = useRef(new Map<string, string | null>(initialBlocks.map((b) => [b.id, b.lastEditedAt ?? null])));
-  const [conflicts, setConflicts] = useState<Record<string, { content: BlockContent; lastEditedBy: string | null }>>({});
+  const [conflicts, setConflicts] = useState<
+    Record<string, { content: BlockContent; lastEditedBy: string | null; lastEditedByName: string | null }>
+  >({});
+  // G5.1 — the load-time presence advisory is dismissible for the session.
+  const [presenceDismissed, setPresenceDismissed] = useState(false);
   const clearConflict = (id: string) =>
     setConflicts((c) => {
       if (!c[id]) return c;
@@ -132,7 +139,14 @@ export function DocumentEditor({
         // Adopt the server's token so a subsequent keep-mine re-save lands; surface
         // the choice. Treated as handled (not a retryable failure).
         versions.current.set(id, r.conflict.lastEditedAt ?? null);
-        setConflicts((c) => ({ ...c, [id]: { content: r.conflict!.content, lastEditedBy: r.conflict!.lastEditedBy } }));
+        setConflicts((c) => ({
+          ...c,
+          [id]: {
+            content: r.conflict!.content,
+            lastEditedBy: r.conflict!.lastEditedBy,
+            lastEditedByName: r.conflict!.lastEditedByName ?? null,
+          },
+        }));
         return true;
       }
       return false; // transient — keep queued and retry
@@ -535,6 +549,8 @@ export function DocumentEditor({
                   key={selectedBlock.id}
                   content={selectedBlock.content}
                   onCommit={(c) => persist(selectedBlock.id, c)}
+                  documentId={documentId}
+                  blockId={selectedBlock.id}
                 />
                 <div className="specs-form--row" style={{ marginTop: 12, gap: 4 }}>
                   <Button size="sm" variant="ghost" disabled={structuralBlocked} onClick={() => moveSelected(-1)}>
@@ -618,10 +634,14 @@ export function DocumentEditor({
                 disabled={structuralBlocked}
                 onChange={(e) => setInsertType(e.target.value as InsertableBlockType)}
               >
-                {INSERTABLE_BLOCK_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {insertableBlockLabel(t)}
-                  </option>
+                {INSERTABLE_BLOCK_GROUPS.map((group) => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.types.map((t) => (
+                      <option key={t} value={t}>
+                        {insertableBlockLabel(t)}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
               <Button size="sm" variant="primary" disabled={structuralBlocked} onClick={() => insertBlock(insertType)}>
@@ -676,6 +696,23 @@ export function DocumentEditor({
           </p>
         ) : null}
 
+        {presence && !presenceDismissed ? (
+          <p className="specs-grid__meta" role="status" style={{ marginBottom: 8 }}>
+            {presence.name} was editing this document{' '}
+            {presence.minutesAgo < 1
+              ? 'moments ago'
+              : `${presence.minutesAgo} minute${presence.minutesAgo === 1 ? '' : 's'} ago`}{' '}
+            — your edits may collide.{' '}
+            <button
+              type="button"
+              className="specs-value-button"
+              onClick={() => setPresenceDismissed(true)}
+            >
+              Dismiss
+            </button>
+          </p>
+        ) : null}
+
         {staleFields.length > 0 ? (
           <p className="ui-field__error" role="status" style={{ marginBottom: 8 }}>
             {staleFields.length} spec value{staleFields.length === 1 ? '' : 's'} changed since
@@ -698,7 +735,7 @@ export function DocumentEditor({
               : `${Object.keys(conflicts).length} blocks`}{' '}
             while you were editing. Keep your version or take theirs, per block.
             <ul className="specs-form" style={{ marginTop: 6 }}>
-              {Object.keys(conflicts).map((id) => {
+              {Object.entries(conflicts).map(([id, conflict]) => {
                 const block = blocks.find((b) => b.id === id);
                 return (
                   <li key={id} className="specs-form--row" style={{ gap: 6 }}>
@@ -713,6 +750,9 @@ export function DocumentEditor({
                     >
                       {block ? `${block.type} block` : 'A removed block'}
                     </button>
+                    <span className="specs-grid__meta">
+                      edited by {conflict.lastEditedByName ?? 'another member'}
+                    </span>
                     <span style={{ flex: 1 }} />
                     <Button size="sm" variant="secondary" onClick={() => keepMine(id)}>
                       Keep mine

@@ -4,6 +4,8 @@ import { BlockRenderer } from '@arther/block-renderer';
 import {
   getActiveWorkspace,
   getDocumentConsumption,
+  getDocumentType,
+  getQualityStandard,
   listApprovalRecords,
   listApprovalRoles,
   listChartFlagsForDocument,
@@ -26,8 +28,10 @@ import {
   applyTokenReplacements,
   blockAnchorLabel,
   canManageDocumentLifecycle,
+  evaluateQualityStandards,
   isBlockVisibleForVariant,
   isUuid,
+  mergeQualityConstraints,
   parseDocumentAccess,
   parseDocumentAllowlist,
   summarizeBriefStaleness,
@@ -35,6 +39,7 @@ import {
   summarizeStaleness,
   variantIdSchema,
   type DocumentId,
+  type QualityFinding,
 } from '@arther/types';
 import { AppShell, EmptyState } from '@arther/ui';
 import { getSupabaseServer } from '../../../../lib/supabase/server';
@@ -178,6 +183,25 @@ export default async function DocumentPage({
         by: records[0].approver_id ? (userName.get(records[0].approver_id) ?? 'a reviewer') : 'a reviewer',
       };
     }
+  }
+
+  // G0.5 — Quality Standards, advisory at review (never blocking): evaluate the
+  // machine-checkable constraints (the type's standard merged with its sections'
+  // quality_overrides) over the revision under review.
+  let qualityFindings: QualityFinding[] = [];
+  if (state === 'review') {
+    const typeDetail = await getDocumentType(supabase, tree.document.document_type_id);
+    const standard = typeDetail?.quality_standard_id
+      ? await getQualityStandard(supabase, typeDetail.quality_standard_id)
+      : null;
+    const constraints = mergeQualityConstraints(
+      standard?.constraints ?? [],
+      (typeDetail?.sections ?? []).map((s) => ({ sectionName: s.name, constraints: s.quality_overrides })),
+    );
+    qualityFindings = evaluateQualityStandards(
+      tree.blocks.map((b) => ({ id: b.id, type: b.type, content: b.content, textContent: b.text_content })),
+      constraints,
+    );
   }
 
   // One batch for the independent reads (each keys off the already-loaded tree /
@@ -485,6 +509,21 @@ export default async function DocumentPage({
               owner can pull it back to Draft.
             </p>
           )
+        ) : null}
+        {state === 'review' && qualityFindings.length > 0 ? (
+          <section className="specs-section" aria-label="Quality notes">
+            <h2 className="specs-section__title">Quality notes</h2>
+            <p className="specs-grid__meta">
+              Advisory only — the Quality Standard flags these for review; nothing blocks approval.
+            </p>
+            <ul className="specs-form">
+              {qualityFindings.map((f, i) => (
+                <li key={i} className="specs-grid__meta">
+                  {f.message}
+                </li>
+              ))}
+            </ul>
+          </section>
         ) : null}
         {stale.fieldCount > 0 &&
         (!variantPreview || variantStaleness?.affectedVariantIds.has(variantPreview.variant.id)) ? (

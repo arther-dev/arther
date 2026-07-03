@@ -1,8 +1,10 @@
 import Link from 'next/link';
 import {
   getActiveWorkspace,
+  listRecentBlockEdits,
   listStaleBriefReferencesForDocument,
   listStaleReferencesForDocument,
+  listUsersByIds,
   loadDocumentTree,
   resolveSpecFields,
 } from '@arther/db';
@@ -62,16 +64,37 @@ export default async function EditDocumentPage({ params }: { params: Promise<{ i
   );
   if (!isUuid(id)) return notFound;
 
-  // All three reads key off the document id alone, so they run together.
-  const [tree, staleRefs, briefStaleRefs] = await Promise.all([
+  // All four reads key off the document id alone, so they run together (the
+  // presence read pulls a ~5-minute window of recent block edits, G5.1).
+  const PRESENCE_WINDOW_MS = 5 * 60 * 1000;
+  const presenceSince = new Date(Date.now() - PRESENCE_WINDOW_MS).toISOString();
+  const [tree, staleRefs, briefStaleRefs, recentEdits, userRes] = await Promise.all([
     loadDocumentTree(supabase, id as DocumentId),
     listStaleReferencesForDocument(supabase, id as DocumentId),
     listStaleBriefReferencesForDocument(supabase, id as DocumentId),
+    listRecentBlockEdits(supabase, id as DocumentId, presenceSince),
+    supabase.auth.getUser(),
   ]);
   if (!tree) return notFound;
 
   const stale = summarizeStaleness(staleRefs);
   const briefStale = summarizeBriefStaleness(briefStaleRefs);
+
+  // G5.1 — the honest presence advisory: the most recent block edit on this
+  // working revision by *another* member inside the window. Name resolved with
+  // one users read, only when there is someone to name. No Realtime, no polling.
+  const meId = userRes.data.user?.id ?? null;
+  const otherEdit = recentEdits.find(
+    (e) => e.revisionId === tree.revision.id && e.userId !== meId,
+  );
+  let presence: { name: string; minutesAgo: number } | null = null;
+  if (otherEdit) {
+    const who = (await listUsersByIds(supabase, [otherEdit.userId])).get(otherEdit.userId);
+    presence = {
+      name: who?.name ?? who?.email ?? 'Another member',
+      minutesAgo: Math.floor((Date.now() - new Date(otherEdit.lastEditedAt).getTime()) / 60000),
+    };
+  }
 
   // G4 live data blocks — resolve current field values for spec_table + chart.
   const resolved = tree.blocks.some(
@@ -91,6 +114,7 @@ export default async function EditDocumentPage({ params }: { params: Promise<{ i
       staleBriefKeys={briefStale.keys}
       staleBriefBlockIds={briefStale.blockIds}
       resolved={resolved}
+      presence={presence}
       blocks={tree.blocks.map((b) => ({
         id: b.id,
         content: b.content,

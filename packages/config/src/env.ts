@@ -4,8 +4,11 @@ import { z } from 'zod';
  * Typed env loader (Phase 1 F0.5).
  *
  * Server-side only — importing this from client code is a bug; none of these
- * values may reach a client bundle. Keys are grouped into tiers that map to
- * the cloud-dependency activation schedule (IMPLEMENTATION_PLAN.md §6):
+ * values may reach a client bundle. (`NEXT_PUBLIC_*` keys are the deliberate
+ * exception: they are public by design and Next inlines them into the client
+ * bundle via static `process.env.NEXT_PUBLIC_…` reads — this loader only
+ * validates/documents them server-side.) Keys are grouped into tiers that map
+ * to the cloud-dependency activation schedule (IMPLEMENTATION_PLAN.md §6):
  *
  *   local       — usable today (dockerized Postgres)
  *   phase1Cloud — Supabase / Sentry (F0.2–F0.4)
@@ -26,6 +29,15 @@ const tierSchemas = {
     SUPABASE_ANON_KEY: z.string().min(1),
     SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
     SENTRY_DSN: z.string().url().optional(),
+    /**
+     * Browser-exposed mirrors of SUPABASE_URL / SUPABASE_ANON_KEY for the
+     * G1.4 Realtime wake signal (same values, NEXT_PUBLIC_ so Next inlines
+     * them). Optional: absent → generation progress falls back to 2s polling.
+     * The anon key is public by design (Supabase's client model; RLS is the
+     * boundary), so this preserves F0.5's "no secret in a client bundle".
+     */
+    NEXT_PUBLIC_SUPABASE_URL: z.string().url().optional(),
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(1).optional(),
     /** Public app origin for Supabase auth redirects (F2.1/F2.3). */
     APP_URL: z.string().url().optional(),
   }),

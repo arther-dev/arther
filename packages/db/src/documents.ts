@@ -335,7 +335,13 @@ export interface BlockSaveOutcome {
   /** The block's new (saved) or current (conflict) version token. */
   lastEditedAt: string | null;
   /** On conflict, the server's current state so the client can offer use-theirs. */
-  server?: { content: BlockContent; lastEditedAt: string | null; lastEditedBy: UserId | null };
+  server?: {
+    content: BlockContent;
+    lastEditedAt: string | null;
+    lastEditedBy: UserId | null;
+    /** The conflicting editor's display name (name, else email) — resolved only on conflict (G5.1). */
+    lastEditedByName: string | null;
+  };
 }
 
 /**
@@ -390,15 +396,70 @@ export async function saveBlockContent(
     .maybeSingle();
   if (readErr) throw new Error(`saveBlockContent(read): ${readErr.message}`);
   if (!current) return { status: 'conflict', lastEditedAt: null };
+
+  // Name the other editor — one users read, only on the (rare) conflict path, so
+  // the keep-mine / use-theirs UI can say who advanced the block (G5.1). Best
+  // effort: a failed lookup degrades to the anonymous "another member" copy.
+  const conflictEditor = (current.last_edited_by as UserId | null) ?? null;
+  let lastEditedByName: string | null = null;
+  if (conflictEditor) {
+    const { data: who } = await client
+      .from('users')
+      .select('name, email')
+      .eq('id', conflictEditor)
+      .maybeSingle();
+    lastEditedByName = (who?.name as string | null) ?? (who?.email as string | null) ?? null;
+  }
+
   return {
     status: 'conflict',
     lastEditedAt: (current.last_edited_at as string | null) ?? null,
     server: {
       content: current.content as BlockContent,
       lastEditedAt: (current.last_edited_at as string | null) ?? null,
-      lastEditedBy: (current.last_edited_by as UserId | null) ?? null,
+      lastEditedBy: conflictEditor,
+      lastEditedByName,
     },
   };
+}
+
+// --- Presence advisory (G5.1) --------------------------------------------------
+
+export interface RecentBlockEdit {
+  userId: UserId;
+  revisionId: DocumentRevisionId;
+  lastEditedAt: string;
+}
+
+/**
+ * G5.1 — the honest presence advisory: the most recent block edits on a document
+ * since `sinceIso`, newest first (who + when + which revision). Keyed on the
+ * document id so the editor page can issue it alongside its tree load; the
+ * caller filters to the working revision and to *other* members. No Realtime,
+ * no polling — a load-time hint that edits may collide.
+ */
+export async function listRecentBlockEdits(
+  client: SupabaseClient,
+  documentId: DocumentId,
+  sinceIso: string,
+  limit = 10,
+): Promise<RecentBlockEdit[]> {
+  const { data, error } = await client
+    .from('blocks')
+    .select('last_edited_by, last_edited_at, revision_id')
+    .eq('document_id', documentId)
+    .not('last_edited_by', 'is', null)
+    .gte('last_edited_at', sinceIso)
+    .order('last_edited_at', { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(`listRecentBlockEdits: ${error.message}`);
+  return ((data ?? []) as Array<{ last_edited_by: string; last_edited_at: string; revision_id: string }>).map(
+    (r) => ({
+      userId: r.last_edited_by as UserId,
+      revisionId: r.revision_id as DocumentRevisionId,
+      lastEditedAt: r.last_edited_at,
+    }),
+  );
 }
 
 export async function deleteBlock(client: SupabaseClient, blockId: BlockId): Promise<void> {

@@ -18,8 +18,10 @@ import {
   createServiceClient,
   deleteBlock,
   deleteBlocks,
+  getDocumentType,
   getEntityBrief,
   getLibraryItem,
+  getQualityStandard,
   insertBlocks,
   insertSnippetEmbed,
   listApprovalRoles,
@@ -43,7 +45,9 @@ import {
   blockPlainText,
   createLibraryItemSchema,
   defaultBlockContent,
+  formatQualityNotes,
   INSERTABLE_BLOCK_TYPES,
+  mergeQualityConstraints,
   REGENERATABLE_BLOCK_TYPES,
   type BlockContent,
   type BlockId,
@@ -69,7 +73,13 @@ export interface BlockSaveResult extends SaveResult {
   /** The new server version token to use as the next save's expected value. */
   lastEditedAt?: string | null;
   /** Set when another member advanced the block since the editor last saw it. */
-  conflict?: { content: BlockContent; lastEditedAt: string | null; lastEditedBy: string | null };
+  conflict?: {
+    content: BlockContent;
+    lastEditedAt: string | null;
+    lastEditedBy: string | null;
+    /** The conflicting editor's display name, resolved server-side on conflict (G5.1). */
+    lastEditedByName?: string | null;
+  };
 }
 
 export interface InsertResult extends SaveResult {
@@ -256,9 +266,10 @@ const addSchema = z.object({
   type: z.enum(INSERTABLE_BLOCK_TYPES).default('paragraph'),
 });
 
-/** G4.6 — insert an empty block of the chosen type after a block (or at the
- *  end), then reorder. Prose blocks are then edited inline; section header and
- *  divider via the inspector / as-is. */
+/** G4.6/G4.2 — insert an empty block of the chosen type after a block (or at
+ *  the end), then reorder. Prose blocks are then edited inline; everything else
+ *  is shaped via the inspector's property editors. Product-scoped defaults
+ *  (spec_table) take the document's product from the edit context. */
 export async function addBlockAfterAction(input: {
   revisionId: string;
   documentId: string;
@@ -272,7 +283,10 @@ export async function addBlockAfterAction(input: {
 
   try {
     const { inserted, orderedIds } = await insertContentsAfter(auth, parsed.data, [
-      { type: parsed.data.type, content: defaultBlockContent(parsed.data.type) },
+      {
+        type: parsed.data.type,
+        content: defaultBlockContent(parsed.data.type, { productId: auth.ctx.productId }),
+      },
     ]);
     const block = inserted[0];
     if (!block) return { ok: false, error: 'Could not add the block.' };
@@ -614,12 +628,25 @@ export async function regenerateBlockAction(blockId: string): Promise<Regenerate
   }
 
   try {
-    const [fields, units, brief, product] = await Promise.all([
+    const [fields, units, brief, product, typeDetail] = await Promise.all([
       loadGenerationFields(auth.supabase, ctx.productId),
       listUnits(auth.supabase, auth.workspaceId),
       getEntityBrief(auth.supabase, 'product', ctx.productId),
       auth.supabase.from('products').select('name').eq('id', ctx.productId).maybeSingle(),
+      getDocumentType(auth.supabase, auth.ctx.documentTypeId),
     ]);
+    // G0.5/G2.2 — the same Quality Standard discipline as document generation:
+    // the type's standard merged with its sections' quality_overrides, so a
+    // regenerated block is held to the constraints the section was drafted under.
+    const standard = typeDetail?.quality_standard_id
+      ? await getQualityStandard(auth.supabase, typeDetail.quality_standard_id)
+      : null;
+    const qualityNotes = formatQualityNotes(
+      mergeQualityConstraints(
+        standard?.constraints ?? [],
+        (typeDetail?.sections ?? []).map((s) => ({ sectionName: s.name, constraints: s.quality_overrides })),
+      ),
+    );
 
     const { resolverEntries, promptFields, versionByField } = mapGenerationContext(
       fields,
@@ -631,11 +658,12 @@ export async function regenerateBlockAction(blockId: string): Promise<Regenerate
     const citablePromptFields = promptFields.filter((f) => versionByField.has(f.fieldId));
 
     const prompt = buildSectionPrompt({
-      documentTypeName: 'the document',
+      documentTypeName: typeDetail?.name ?? 'the document',
       productName: (product.data?.name as string) ?? 'Product',
       sectionName: ctx.sectionName,
       fields: citablePromptFields,
       briefFragments: brief.fragments.map((fr) => ({ key: fr.key, content: fr.content })),
+      qualityNotes,
       focus: { blockType: ctx.blockType, currentText: ctx.currentText },
     });
 

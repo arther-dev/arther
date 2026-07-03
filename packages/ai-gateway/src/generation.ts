@@ -160,8 +160,9 @@ export interface SectionPromptInput {
 
 /**
  * Build the system + user prompt for one section (the slot-filler injection, §5.1).
- * Everything document-stable — the rules, document-type context, product brief,
- * brand voice, and editorial constraints — lives in the SYSTEM prompt, so a
+ * Everything document-stable — the rules, document-type context, brief material
+ * (product + component briefs, G2.2), brand voice, and editorial constraints
+ * (the Quality Standard's notes, G0.5) — lives in the SYSTEM prompt, so a
  * multi-section run's sections share a byte-identical prefix large enough for
  * prompt caching to engage (G8.5). Only the section-specific content (the section
  * name, its mapped fields, a regen focus) rides in the user message.
@@ -176,8 +177,8 @@ export function buildSectionPrompt(input: SectionPromptInput): { system: string;
     'Rules:',
     "- Ground every specification value in the provided spec fields. To state a value, emit an inline spec_token referencing the field's id — never write the number, unit, or value as plain text.",
     "- If a value isn't in the provided fields, do not state it. Never invent or estimate values.",
-    '- Use the product brief for narrative and context, not for specification values.',
-    "- When a block's narrative is drawn from a product brief fragment, set that block's source to 'brief' and its brief_key to the fragment's key (the ### headings in the brief).",
+    '- Use the brief material (the product brief and any component briefs, labeled by component) for narrative and context, not for specification values.',
+    "- When a block's narrative is drawn from a brief fragment, set that block's source to 'brief' and its brief_key to the fragment's heading (the ### headings in the brief material).",
     '- Match the brand voice; keep prose clear and technical.',
     // Section-specific content lives in the user message (below), so this whole
     // system prompt stays byte-stable across a run's sections — that is what
@@ -189,7 +190,7 @@ export function buildSectionPrompt(input: SectionPromptInput): { system: string;
     `Document type: ${input.documentTypeName}`,
     `Product: ${input.productName}`,
     '',
-    'Product brief:',
+    'Brief material (product brief first; component fragments labeled by component):',
     briefLines,
     '',
     `Brand voice: ${input.brandVoice?.length ? input.brandVoice.join(', ') : '—'}`,
@@ -280,7 +281,8 @@ export async function generateSection(
   return { sectionId: plan.sectionId, status: 'succeeded', blocks, unresolvedFieldIds: [] };
 }
 
-function sectionHeaderBlock(name: string): GenerationCommitBlock {
+/** The structural section-header block a generated (or retried) section opens with. */
+export function sectionHeaderBlock(name: string): GenerationCommitBlock {
   return {
     type: 'section_header',
     source: 'structural',
@@ -295,7 +297,7 @@ function sectionHeaderBlock(name: string): GenerationCommitBlock {
  * `placeholder` so it can't be published, and tagged with the fragment key so the
  * app writes a placeholder_brief_reference (the G7.2 fill-offer reads it).
  */
-function placeholderBlock(briefKey: string): GenerationCommitBlock {
+export function placeholderBlock(briefKey: string): GenerationCommitBlock {
   const text = `This section needs the “${briefKey}” brief fragment — write it to generate this content.`;
   return {
     type: 'callout',
