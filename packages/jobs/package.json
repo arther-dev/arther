@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./generation-runner": "./src/generation-runner.ts"
   },
   "scripts": {
     "lint": "eslint src",
@@ -16,6 +17,7 @@
     "@arther/ai-gateway": "workspace:*",
     "@arther/db": "workspace:*",
     "@arther/types": "workspace:*",
+    "@supabase/supabase-js": "^2.49.0",
     "@trigger.dev/sdk": "^4.4.6"
   },
   "devDependencies": {

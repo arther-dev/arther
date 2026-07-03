@@ -107,10 +107,6 @@ export {
   type EntityBrief,
 } from './briefs';
 export {
-  addBriefReference,
-  addBriefReferences,
-  addPlaceholderReference,
-  addPlaceholderReferences,
   addSpecReference,
   createDocument,
   deleteBlock,
@@ -130,11 +126,9 @@ export {
   type BlockRow,
   type BlockSaveOutcome,
   type BlockSpecReferenceRow,
-  type BriefReferenceInput,
   type DocumentRevisionRow,
   type DocumentRow,
   type DocumentTree,
-  type PlaceholderReferenceInput,
 } from './documents';
 export {
   createDocumentRevision,
@@ -212,7 +206,11 @@ export {
   type GenerationRunWithSections,
 } from './generation-runs';
 export { listPreflightFields } from './generation-preflight';
-export { commitGeneration, type GenerationCommitBlock } from './generation-commit';
+export {
+  commitGeneration,
+  type GenerationCommitBlock,
+  type GenerationCommitResult,
+} from './generation-commit';
 export { loadGenerationFields, type GenerationFieldRow } from './generation-context';
 export {
   listStaleReferencesForDocument,
@@ -320,9 +318,24 @@ export {
   type WorkspaceHealth,
 } from './analytics';
 export {
+  clearDomainOwner,
+  listDomainOwnership,
   resolveDomainOwnersForDocument,
+  setDomainOwner,
+  type DomainOwnershipRow,
   type ResolvedCategoryOwner,
 } from './domain-ownership';
+export {
+  getOverrideReviewContext,
+  getSectionReviewContext,
+  listChartFlagsForDocument,
+  resolveOverrideReview,
+  resolveSectionReview,
+  type ChartConfigurationFlagRow,
+  type FieldChangeDiffView,
+  type OverrideReviewContext,
+  type SectionReviewContext,
+} from './review-items';
 export {
   propagateFieldChange,
   propagateImportBatch,

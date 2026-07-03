@@ -3,12 +3,15 @@ import {
   coalesceReviewSections,
   formatFieldValue,
   planFieldPropagation,
+  removedTableColumnIds,
+  resolveDomainOwner,
   type BlockId,
   type CoalescedReviewSection,
   type DocumentId,
   type DocumentRevisionId,
   type FieldType,
   type FieldValue,
+  type OwnershipConfigEntry,
   type PropagationBlock,
   type ReviewContribution,
   type SpecFieldId,
@@ -29,7 +32,13 @@ import { resolveDomainOwnersForDocument } from './domain-ownership';
  *   • for PUBLISHED documents, stale PROSE sections become `section_review_items`
  *     routed to the resolved domain owner (G6.3) + a `dashboard_action_items`
  *     row, and the document flips to `needs_review`. Draft documents get the
- *     silent auto-update only (spec §4, line 486).
+ *     silent auto-update only (spec §4, line 486);
+ *   • product-level scalar overrides on a changed component field become
+ *     `scalar_override_review_items` + `override_review` dashboard cards for the
+ *     spec owner who set them (G6.4 — overrides are never auto-updated);
+ *   • a `table` field that lost a column flags every chart block configured on
+ *     it (`chart_configuration_flags`, G6.4 — an editor indicator, not a review
+ *     item).
  *
  * Published snapshots are never touched — propagation writes only to `blocks` in
  * the current revision (invariant 5 / G6.7). Runs under the service role with an
@@ -39,8 +48,9 @@ import { resolveDomainOwnersForDocument } from './domain-ownership';
  * share one write core below — they differ only in the review/notification
  * fan-out (per-section action items vs. a coalesced per-assignee digest).
  *
- * Inline today (like generation), behind the field-save action; it moves onto the
- * Trigger.dev durable runner once that is provisioned (G1.2).
+ * Runs on the Trigger.dev durable runner (the `propagate-spec-change` task, G1.2)
+ * when `TRIGGER_SECRET_KEY` is provisioned; keyless envs (CI/local) run it inline
+ * behind the field-save action as the best-effort fallback.
  */
 export interface PropagationSummary {
   documentsTouched: number;
@@ -77,6 +87,8 @@ interface FieldChangeContext {
   diffId: string;
   oldDisplay: string;
   newDisplay: string;
+  /** For `table` fields: column ids the change removed (G6.4 chart flags). Else []. */
+  removedColumnIds: string[];
 }
 
 function toChangedFieldRow(row: Record<string, unknown>): ChangedFieldRow {
@@ -158,6 +170,9 @@ async function loadFieldChangeContexts(
       previousVersionId: previous?.id ?? null,
       oldDisplay: formatFieldValue(field.type, oldValue, sym),
       newDisplay: formatFieldValue(field.type, field.value, sym),
+      // A table field that lost columns may strand charts configured on them.
+      removedColumnIds:
+        field.type === 'table' ? removedTableColumnIds(oldValue, field.value) : [],
     };
   });
 
@@ -191,9 +206,169 @@ async function loadFieldChangeContexts(
         diffId: diffIdByField.get(d.field.id)!,
         oldDisplay: d.oldDisplay,
         newDisplay: d.newDisplay,
+        removedColumnIds: d.removedColumnIds,
       },
     ]),
   );
+}
+
+/** One product-level scalar override sitting on a changed component field. */
+interface AffectedOverride {
+  field_id: string;
+  value: FieldValue;
+  set_by: string | null;
+  product_id: string;
+}
+
+/**
+ * The overrides a change to these fields may have invalidated: every
+ * `product_component_overrides` row on the changed fields, resolved to its
+ * product via the product↔component edge (0003 — overrides live on the edge).
+ * Cheap (indexed on field_id); the entry points call this BEFORE deciding to
+ * bail out, because an override review is due even when no document cites the
+ * field.
+ */
+async function loadAffectedOverrides(
+  service: SupabaseClient,
+  workspaceId: string,
+  fieldIds: string[],
+): Promise<AffectedOverride[]> {
+  if (fieldIds.length === 0) return [];
+  const { data, error } = await service
+    .from('product_component_overrides')
+    .select('field_id, value, set_by, product_components!inner(product_id)')
+    .in('field_id', fieldIds)
+    .eq('workspace_id', workspaceId);
+  if (error) throw new Error(`propagation.overrides: ${error.message}`);
+  return (data ?? []).map((r) => {
+    const edge = Array.isArray(r.product_components) ? r.product_components[0] : r.product_components;
+    return {
+      field_id: r.field_id as string,
+      value: r.value as FieldValue,
+      set_by: (r.set_by as string | null) ?? null,
+      product_id: (edge as { product_id: string }).product_id,
+    };
+  });
+}
+
+/**
+ * G6.4 — the ScalarOverrideReview writer (spec §3.1/§4.5): a changed
+ * component-owned field does NOT auto-update product-level overrides; instead
+ * the spec owner who set each override is asked whether it is still intentional.
+ * One `scalar_override_review_items` row per affected (product, field) — linked
+ * to the change's `field_change_diffs` row — plus an `override_review` dashboard
+ * card ("act here", spec §5.3). Assignee: the override's `set_by`; when null,
+ * the same ownership ladder review routing uses, at product scope (config
+ * override ▸ workspace default ▸ workspace owner backstop). Dedupe: an existing
+ * PENDING item for the same (product, field) absorbs the new change — no second
+ * item until the first is resolved.
+ */
+async function flagOverrideReviews(
+  service: SupabaseClient,
+  workspaceId: string,
+  overrides: AffectedOverride[],
+  ctxByField: Map<string, FieldChangeContext>,
+): Promise<number> {
+  const candidates = overrides.filter((o) => ctxByField.has(o.field_id));
+  if (candidates.length === 0) return 0;
+
+  const fieldIds = [...new Set(candidates.map((o) => o.field_id))];
+  const { data: pending, error: pendingErr } = await service
+    .from('scalar_override_review_items')
+    .select('product_id, field_id')
+    .eq('workspace_id', workspaceId)
+    .in('field_id', fieldIds)
+    .eq('status', 'pending');
+  if (pendingErr) throw new Error(`propagation.overrideReview: ${pendingErr.message}`);
+  const seen = new Set(
+    (pending ?? []).map((p) => `${p.product_id as string}:${p.field_id as string}`),
+  );
+
+  const targets: Array<{ override: AffectedOverride; ctx: FieldChangeContext }> = [];
+  for (const override of candidates) {
+    const key = `${override.product_id}:${override.field_id}`;
+    if (seen.has(key)) continue; // a pending item already covers this override
+    seen.add(key);
+    targets.push({ override, ctx: ctxByField.get(override.field_id)! });
+  }
+  if (targets.length === 0) return 0;
+
+  // Assignee fallback for ownerless overrides (set_by null): the G6.3 ladder at
+  // product scope — there is no document in this path, so the document-owner
+  // step is skipped and the workspace owner is the backstop.
+  let config: OwnershipConfigEntry[] = [];
+  let workspaceOwnerId: string | null = null;
+  if (targets.some(({ override }) => !override.set_by)) {
+    const categories = [...new Set(targets.map(({ ctx }) => ctx.field.category))];
+    const [cfgRes, wsRes] = await Promise.all([
+      service
+        .from('domain_ownership_config')
+        .select('field_category, product_id, owner_user_id')
+        .eq('workspace_id', workspaceId)
+        .in('field_category', categories),
+      service.from('workspaces').select('owner_id').eq('id', workspaceId).single(),
+    ]);
+    if (cfgRes.error) throw new Error(`propagation.overrideReview: ${cfgRes.error.message}`);
+    if (wsRes.error) throw new Error(`propagation.overrideReview: ${wsRes.error.message}`);
+    config = (cfgRes.data ?? []).map((r) => ({
+      fieldCategory: r.field_category as string,
+      productId: (r.product_id as string | null) ?? null,
+      ownerUserId: r.owner_user_id as string,
+    }));
+    workspaceOwnerId = (wsRes.data?.owner_id as string | null) ?? null;
+  }
+
+  const rows = targets.map(({ override, ctx }) => {
+    const assignee =
+      override.set_by ??
+      resolveDomainOwner({
+        category: ctx.field.category,
+        productId: override.product_id,
+        documentOwnerId: null,
+        workspaceOwnerId,
+        config,
+      }).ownerUserId;
+    return {
+      assignee,
+      ctx,
+      insert: {
+        workspace_id: workspaceId,
+        product_id: override.product_id,
+        component_id: ctx.field.component_id,
+        field_id: override.field_id,
+        field_name: ctx.field.name,
+        override_value: override.value,
+        field_change_diff_id: ctx.diffId,
+        assigned_to: assignee,
+      },
+    };
+  });
+
+  const { data: items, error: itemErr } = await service
+    .from('scalar_override_review_items')
+    .insert(rows.map((r) => r.insert))
+    .select('id');
+  if (itemErr) throw new Error(`propagation.overrideReview: ${itemErr.message}`);
+
+  const actions = (items ?? []).flatMap((item, i) => {
+    const { assignee, ctx } = rows[i]!;
+    if (!assignee) return []; // review item exists; no one to card (no workspace owner)
+    return [
+      {
+        workspace_id: workspaceId,
+        type: 'override_review',
+        assigned_to: assignee,
+        reference_id: item.id as string,
+        title: `Override on ${ctx.field.name} may be stale`,
+        context: `${ctx.oldDisplay} → ${ctx.newDisplay}`,
+      },
+    ];
+  });
+  if (actions.length > 0) {
+    const { error: actionErr } = await service.from('dashboard_action_items').insert(actions);
+    if (actionErr) throw new Error(`propagation.overrideReview: ${actionErr.message}`);
+  }
+  return (items ?? []).length;
 }
 
 /** What one document's propagation produced — the caller does the fan-out. */
@@ -285,6 +460,47 @@ async function applyDocumentPropagation(
     contributions.push({ diffId: ctx.diffId, sections: plan.reviewSections });
   }
 
+  // G6.4 — chart configuration flags (spec §3.1/§4.7): a `table` field that lost
+  // a column may strand chart blocks configured on it. One flag per (chart block,
+  // missing column) in the WORKING COPY, skipping any still-unresolved flag — the
+  // flag is an editor-surface indicator for the document owner, never a dashboard
+  // review item. Draft and published documents alike (the config is broken in both).
+  const chartFlagRows: Array<Record<string, unknown>> = [];
+  for (const fieldId of perField.keys()) {
+    const ctx = ctxByField.get(fieldId)!;
+    if (ctx.removedColumnIds.length === 0) continue;
+    const chartBlockIds = blocks
+      .filter((b) => b.content.type === 'chart' && b.content.table_field_id === fieldId)
+      .map((b) => b.id);
+    if (chartBlockIds.length === 0) continue;
+    const { data: openFlags, error: openErr } = await service
+      .from('chart_configuration_flags')
+      .select('block_id, missing_column_id')
+      .eq('document_id', documentId)
+      .eq('field_id', fieldId)
+      .is('resolved_at', null);
+    if (openErr) throw new Error(`propagation.chartFlags: ${openErr.message}`);
+    const open = new Set(
+      (openFlags ?? []).map((f) => `${f.block_id as string}:${f.missing_column_id as string}`),
+    );
+    for (const chartBlockId of chartBlockIds) {
+      for (const columnId of ctx.removedColumnIds) {
+        if (open.has(`${chartBlockId}:${columnId}`)) continue;
+        chartFlagRows.push({
+          workspace_id: workspaceId,
+          block_id: chartBlockId,
+          document_id: documentId,
+          field_id: fieldId,
+          missing_column_id: columnId,
+        });
+      }
+    }
+  }
+  if (chartFlagRows.length > 0) {
+    const { error: flagErr } = await service.from('chart_configuration_flags').insert(chartFlagRows);
+    if (flagErr) throw new Error(`propagation.chartFlags: ${flagErr.message}`);
+  }
+
   // Prose path (published only): one review item per (section, assignee), in one
   // insert. A single field contributes one section each, so coalescing is a
   // no-op there; a batch merges every field touching the same section.
@@ -356,18 +572,26 @@ export async function propagateFieldChange(
     const currentVersionId = field.current_version_id as string | null;
     if (!currentVersionId) return NONE; // no value yet → nothing cites a version
 
-    // The blocks whose anchored version is no longer current — grouped by document.
-    const { data: staleRefs, error: refsErr } = await service
-      .from('block_spec_references')
-      .select('id, block_id, document_id')
-      .eq('workspace_id', workspaceId)
-      .eq('field_id', fieldId)
-      .neq('field_version_id', currentVersionId);
-    if (refsErr) throw new Error(`propagateFieldChange.refs: ${refsErr.message}`);
-    if (!staleRefs || staleRefs.length === 0) return NONE;
+    // The blocks whose anchored version is no longer current — grouped by
+    // document — plus any product-level overrides sitting on the field (G6.4:
+    // an override review is due even when no document cites the field).
+    const [refsRes, overrides] = await Promise.all([
+      service
+        .from('block_spec_references')
+        .select('id, block_id, document_id')
+        .eq('workspace_id', workspaceId)
+        .eq('field_id', fieldId)
+        .neq('field_version_id', currentVersionId),
+      field.component_id
+        ? loadAffectedOverrides(service, workspaceId, [fieldId as string])
+        : Promise.resolve([]),
+    ]);
+    if (refsRes.error) throw new Error(`propagateFieldChange.refs: ${refsRes.error.message}`);
+    const staleRefs = refsRes.data;
+    if ((!staleRefs || staleRefs.length === 0) && overrides.length === 0) return NONE;
 
     const byDocument = new Map<string, FieldStaleRefs>();
-    for (const r of staleRefs) {
+    for (const r of staleRefs ?? []) {
       const docId = r.document_id as string;
       const entry = byDocument.get(docId) ?? { refIds: [], blockIds: new Set<string>() };
       entry.refIds.push(r.id as string);
@@ -385,7 +609,8 @@ export async function propagateFieldChange(
 
     let documentsTouched = 0;
     let blocksUpdated = 0;
-    let reviewItemsCreated = 0;
+    // G6.4 — flag the product overrides this change may have invalidated.
+    let reviewItemsCreated = await flagOverrideReviews(service, workspaceId, overrides, ctxByField);
 
     for (const [documentId, staleForDoc] of byDocument) {
       const applied = await applyDocumentPropagation(
@@ -432,7 +657,8 @@ export async function propagateFieldChange(
  * than one per field. The structured auto-update (token rewrite + anchor advance)
  * is identical to the single-field path (the shared core above); only the
  * review/notification fan-out is coalesced. Best-effort, behind the import
- * commit; moves onto the durable runner with G1.2. (Cross-document, per-assignee
+ * commit; durable via the `propagate-spec-change` task when provisioned (G1.2),
+ * inline otherwise. (Cross-document, per-assignee
  * digest delivery is the Feature 6 notification system's job — this coalesces
  * the dashboard items it reads.)
  */
@@ -490,17 +716,28 @@ export async function propagateImportBatch(
       perField.set(r.field_id as string, entry);
       byDocument.set(docId, perField);
     }
-    if (staleFieldIds.size === 0) return empty;
+    // G6.4 — overrides on the changed component-owned fields are due a review
+    // even when no document cites the field, so they extend the context set.
+    const overrides = await loadAffectedOverrides(
+      service,
+      workspaceId,
+      fieldIds.filter((id) => {
+        const field = fieldById.get(id);
+        return field?.component_id != null && field?.current_version_id != null;
+      }),
+    );
+    const contextFieldIds = new Set([...staleFieldIds, ...overrides.map((o) => o.field_id)]);
+    if (contextFieldIds.size === 0) return empty;
 
     const ctxByField = await loadFieldChangeContexts(
       service,
       workspaceId,
-      [...staleFieldIds].map((id) => toChangedFieldRow(fieldById.get(id)!)),
+      [...contextFieldIds].map((id) => toChangedFieldRow(fieldById.get(id)!)),
       changedBy,
     );
 
     let blocksUpdated = 0;
-    let reviewItemsCreated = 0;
+    let reviewItemsCreated = await flagOverrideReviews(service, workspaceId, overrides, ctxByField);
     let digestsCreated = 0;
     let documentsTouched = 0;
 
@@ -543,6 +780,6 @@ export async function propagateImportBatch(
       }
     }
 
-    return { fieldsChanged: staleFieldIds.size, documentsTouched, blocksUpdated, reviewItemsCreated, digestsCreated };
+    return { fieldsChanged: contextFieldIds.size, documentsTouched, blocksUpdated, reviewItemsCreated, digestsCreated };
   });
 }

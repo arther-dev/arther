@@ -6,6 +6,7 @@ import {
   classifyBlockSpeed,
   coalesceReviewSections,
   planFieldPropagation,
+  removedTableColumnIds,
   rewriteSpecTokens,
   type PropagationBlock,
   type SpecTokenReplacement,
@@ -234,5 +235,34 @@ describe('coalesceReviewSections (G6.2b batch)', () => {
 
   it('is empty for no contributions', () => {
     expect(coalesceReviewSections([])).toEqual([]);
+  });
+});
+
+describe('removedTableColumnIds (G6.4 chart flags)', () => {
+  const table = (...ids: string[]) => ({
+    columns: ids.map((id) => ({ id, name: id, unit_id: 'u1', role: 'independent' })),
+    rows: [],
+    interpolation: 'linear',
+  });
+
+  it('diffs removed column ids (old − new)', () => {
+    expect(removedTableColumnIds(table('rpm', 'torque', 'temp'), table('rpm', 'torque'))).toEqual([
+      'temp',
+    ]);
+  });
+
+  it('addition-only changes remove nothing', () => {
+    expect(removedTableColumnIds(table('rpm'), table('rpm', 'torque'))).toEqual([]);
+  });
+
+  it('unchanged and reordered columns remove nothing', () => {
+    expect(removedTableColumnIds(table('a', 'b'), table('b', 'a'))).toEqual([]);
+  });
+
+  it('non-table shapes (scalar values, nulls, malformed JSONB) diff to []', () => {
+    expect(removedTableColumnIds({ value: 36, unit_id: 'u1' }, { value: 48, unit_id: 'u1' })).toEqual([]);
+    expect(removedTableColumnIds(null, table('a'))).toEqual([]);
+    expect(removedTableColumnIds(table('a'), null)).toEqual([]);
+    expect(removedTableColumnIds({ columns: 'nope' }, table('a'))).toEqual([]);
   });
 });

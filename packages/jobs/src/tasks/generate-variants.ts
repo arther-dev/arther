@@ -14,7 +14,6 @@ import {
   getEntityBrief,
   getGenerationRun,
   listUnits,
-  loadDocumentTree,
   loadResolvedVariantSpec,
   recordMergeConflicts,
   setBlockVariantScope,
@@ -152,24 +151,29 @@ export const generateVariantsTask = task({
         return { documentId: null, status: 'failed', summary: merge.summary };
       }
 
-      const documentId = await commitGeneration(service, scope, {
+      const { documentId, blockIds } = await commitGeneration(service, scope, {
         runId,
         title: `${productName} — ${type.name} (variants)`,
         blocks: merge.blocks.map((b) => b.block),
       });
+      if (blockIds.length !== merge.blocks.length) {
+        // The 0032 RPC returns ids in submitted order — a length mismatch means
+        // the contract broke, not a mapping ambiguity to paper over.
+        throw new Error(
+          `commit returned ${blockIds.length} block ids for ${merge.blocks.length} submitted blocks`,
+        );
+      }
 
-      // Apply the per-block variant visibility the merge decided (V.4): committed
-      // blocks load in array order, so merged index → committed block id maps cleanly.
-      const tree = await loadDocumentTree(service, documentId);
-      const committed = tree?.blocks ?? [];
+      // Apply the per-block variant visibility the merge decided (V.4), keyed by
+      // the committed ids the RPC returned (same order as submitted).
       const committedIdByBlock = new Map<object, string>();
-      for (let i = 0; i < merge.blocks.length && i < committed.length; i += 1) {
-        committedIdByBlock.set(merge.blocks[i]!.block, committed[i]!.id as string);
+      for (let i = 0; i < merge.blocks.length; i += 1) {
+        committedIdByBlock.set(merge.blocks[i]!.block, blockIds[i]!);
         const scopeDecision = merge.blocks[i]!.scope;
         if (scopeDecision.mode === 'MANUAL') {
           await setBlockVariantScope(service, {
             workspaceId: scope.workspaceId,
-            blockId: committed[i]!.id,
+            blockId: blockIds[i]!,
             mode: 'MANUAL',
             variantIds: scopeDecision.variantIds,
             userId: payload.requestedBy as UserId,
@@ -185,26 +189,17 @@ export const generateVariantsTask = task({
         generationRunId: runId,
         sectionName: c.sectionName,
         position: c.position,
-        versions: c.versions
-          .map((v) => ({ variantId: v.variantId, blockId: committedIdByBlock.get(v.block) ?? '' }))
-          .filter((v) => v.blockId !== ''),
+        versions: c.versions.map((v) => ({
+          variantId: v.variantId,
+          blockId: committedIdByBlock.get(v.block)!,
+        })),
         blocking: false, // Path A — freshly generated prose was never hand-edited.
         createdBy: payload.requestedBy as UserId,
       }));
-      // Never let a conflict whose blocks didn't map (the merged tree and the
-      // committed tree should align 1:1, but guard it) vanish silently.
-      const droppedConflicts = conflictRecords.filter(
-        (c, i) => c.versions.length < merge.conflicts[i]!.versions.length,
-      ).length;
-      if (droppedConflicts > 0) {
-        console.warn(
-          `[generate-variants] ${droppedConflicts} merge conflict(s) had unmappable blocks and were partially/fully dropped for run ${runId}`,
-        );
-      }
       // Best-effort, like the analytics + reference hooks: the document is already
       // committed, so a conflict-ledger write failure must not fail the run.
       try {
-        await recordMergeConflicts(service, scope, conflictRecords.filter((c) => c.versions.length > 0));
+        await recordMergeConflicts(service, scope, conflictRecords);
       } catch (e) {
         console.error('[generate-variants] recordMergeConflicts failed', e);
       }

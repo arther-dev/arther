@@ -6,6 +6,7 @@ import {
   getDocumentConsumption,
   listApprovalRecords,
   listApprovalRoles,
+  listChartFlagsForDocument,
   loadBlockVariantScopes,
   loadDocumentVariantStaleness,
   listCommentThreads,
@@ -190,6 +191,7 @@ export default async function DocumentPage({
     members,
     staleRefs,
     briefStaleRefs,
+    chartFlags,
     snippetEmbeds,
     variants,
     openConflicts,
@@ -205,6 +207,9 @@ export default async function DocumentPage({
     membersPromise,
     listStaleReferencesForDocument(supabase, tree.document.id),
     listStaleBriefReferencesForDocument(supabase, tree.document.id),
+    // G6.4 — open chart configuration flags: charts whose table field lost a
+    // column they were configured on (a flag, not a review item — spec §3.1).
+    listChartFlagsForDocument(supabase, tree.document.id),
     // R.3 — snippet embeds in this document, for the owner's override panel. Only
     // the document owner (or a workspace admin) can override embeds, so skip the
     // query for everyone else and for documents with no embeds.
@@ -489,6 +494,14 @@ export default async function DocumentPage({
             {!variantPreview && variantStaleness && variantStaleness.affectedVariants.length > 0
               ? ` Stale in: Base, ${variantStaleness.affectedVariants.map((v) => v.name).join(', ')}.`
               : ''}
+          </p>
+        ) : null}
+        {chartFlags.length > 0 ? (
+          <p className="ui-field__error" role="status">
+            {chartFlags.length} chart{chartFlags.length === 1 ? '' : 's'} reference{' '}
+            {chartFlags.length === 1 ? 'a column' : 'columns'} removed from{' '}
+            {[...new Set(chartFlags.map((f) => f.fieldName))].join(', ')} — reconfigure the chart
+            {chartFlags.length === 1 ? '' : 's'} in the editor.
           </p>
         ) : null}
         {briefStale.keyCount > 0 ? (

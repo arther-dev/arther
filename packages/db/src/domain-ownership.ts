@@ -4,6 +4,9 @@ import type {
   DocumentId,
   DomainOwnerResolution,
   OwnershipConfigEntry,
+  ProductId,
+  UserId,
+  WorkspaceId,
 } from '@arther/types';
 
 /**
@@ -72,4 +75,122 @@ export async function resolveDomainOwnersForDocument(
     result.set(category, { category, ...resolution });
   }
   return result;
+}
+
+// --- G6.3 — the admin matrix (Settings → Domain ownership) ---------------------
+//
+// `domain_ownership_config` writes are owner/admin-gated by the 0006 `doc_write`
+// RLS policy, so these run on the user-JWT client behind the app's
+// authorizeAction('workspace.manage') preamble — no service role needed.
+
+/** One configured (category, scope) → owner row, as the Settings matrix shows it. */
+export interface DomainOwnershipRow {
+  id: string;
+  fieldCategory: string;
+  /** null = the workspace-wide default for the category. */
+  productId: string | null;
+  ownerUserId: UserId;
+  setBy: UserId | null;
+  setAt: string;
+}
+
+export async function listDomainOwnership(
+  client: SupabaseClient,
+  workspaceId: WorkspaceId,
+): Promise<DomainOwnershipRow[]> {
+  const { data, error } = await client
+    .from('domain_ownership_config')
+    .select('id, field_category, product_id, owner_user_id, set_by, set_at')
+    .eq('workspace_id', workspaceId)
+    .order('field_category')
+    .order('product_id', { nullsFirst: true });
+  if (error) throw new Error(`listDomainOwnership: ${error.message}`);
+  return (data ?? []).map((r) => ({
+    id: r.id as string,
+    fieldCategory: r.field_category as string,
+    productId: (r.product_id as string | null) ?? null,
+    ownerUserId: r.owner_user_id as UserId,
+    setBy: (r.set_by as UserId | null) ?? null,
+    setAt: r.set_at as string,
+  }));
+}
+
+/** The scope filter matching the 0006 partial-unique indexes. */
+function scopeQuery(
+  client: SupabaseClient,
+  workspaceId: WorkspaceId,
+  fieldCategory: string,
+  productId: ProductId | null,
+) {
+  let query = client
+    .from('domain_ownership_config')
+    .select('id')
+    .eq('workspace_id', workspaceId)
+    .eq('field_category', fieldCategory);
+  query = productId === null ? query.is('product_id', null) : query.eq('product_id', productId);
+  return query;
+}
+
+/**
+ * Set (or replace) the owner for a category at workspace-default scope
+ * (`productId` null) or product-override scope. Owners are singular per scope
+ * (spec §3.4) — the 0006 partial-unique indexes enforce it, so this is an
+ * update-else-insert on the matching scope row (PostgREST upsert can't target
+ * partial indexes).
+ */
+export async function setDomainOwner(
+  client: SupabaseClient,
+  input: {
+    workspaceId: WorkspaceId;
+    fieldCategory: string;
+    productId?: ProductId | null;
+    ownerUserId: UserId;
+    setBy: UserId;
+  },
+): Promise<void> {
+  const productId = input.productId ?? null;
+  const { data: existing, error: findErr } = await scopeQuery(
+    client,
+    input.workspaceId,
+    input.fieldCategory,
+    productId,
+  ).maybeSingle();
+  if (findErr) throw new Error(`setDomainOwner: ${findErr.message}`);
+
+  if (existing) {
+    const { error } = await client
+      .from('domain_ownership_config')
+      .update({ owner_user_id: input.ownerUserId, set_by: input.setBy, set_at: new Date().toISOString() })
+      .eq('id', existing.id as string);
+    if (error) throw new Error(`setDomainOwner: ${error.message}`);
+    return;
+  }
+  const { error } = await client.from('domain_ownership_config').insert({
+    workspace_id: input.workspaceId,
+    field_category: input.fieldCategory,
+    product_id: productId,
+    owner_user_id: input.ownerUserId,
+    set_by: input.setBy,
+  });
+  if (error) throw new Error(`setDomainOwner: ${error.message}`);
+}
+
+/**
+ * Clear a scope's owner. Clearing a product override reverts the product to the
+ * workspace default; clearing the default reverts routing to the document-owner
+ * fallback (spec §3.4 — the config is entirely optional).
+ */
+export async function clearDomainOwner(
+  client: SupabaseClient,
+  input: { workspaceId: WorkspaceId; fieldCategory: string; productId?: ProductId | null },
+): Promise<void> {
+  let query = client
+    .from('domain_ownership_config')
+    .delete()
+    .eq('workspace_id', input.workspaceId)
+    .eq('field_category', input.fieldCategory);
+  const productId = input.productId ?? null;
+  query = productId === null ? query.is('product_id', null) : query.eq('product_id', productId);
+  const { error } = await query;
+  if (error) throw new Error(`clearDomainOwner: ${error.message}`);
 }

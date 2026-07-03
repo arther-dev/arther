@@ -46,6 +46,7 @@ import {
   type UnitId,
 } from '@arther/types';
 import { authorizeAction } from '../../../lib/authorize';
+import { triggerSpecChangePropagation } from '../../../lib/trigger-propagation';
 import { regenerateBlockAction } from '../documents/[id]/edit/actions';
 
 export interface SpecsFormState {
@@ -266,17 +267,26 @@ export async function updateFieldValueAction(
   const service = createServiceClient();
 
   // G6.2 two-speed propagation: cascade the new value into every citing document's
-  // working copy and flag affected prose. Best-effort — the value is already
-  // committed, and staleness still reads correctly from the advanced version, so a
-  // propagation hiccup must not fail the save. Moves to the durable runner with G1.2.
-  try {
-    await propagateFieldChange(
-      service,
-      { workspaceId: auth.workspace.id },
-      { fieldId: head.data.fieldId as SpecFieldId, changedBy: auth.userId },
-    );
-  } catch (e) {
-    console.error('[propagate] field change propagation failed', head.data.fieldId, e);
+  // working copy and flag affected prose. Durable-first (G1.2): with
+  // `TRIGGER_SECRET_KEY` the `propagate-spec-change` task does the work on
+  // Trigger.dev's compute; otherwise it runs inline. Best-effort either way —
+  // the value is already committed, and staleness still reads correctly from the
+  // advanced version, so a propagation (or enqueue) hiccup must not fail the save.
+  const propagationEnqueued = await triggerSpecChangePropagation({
+    workspaceId: auth.workspace.id,
+    changedBy: auth.userId,
+    fieldId: head.data.fieldId,
+  });
+  if (!propagationEnqueued) {
+    try {
+      await propagateFieldChange(
+        service,
+        { workspaceId: auth.workspace.id },
+        { fieldId: head.data.fieldId as SpecFieldId, changedBy: auth.userId },
+      );
+    } catch (e) {
+      console.error('[propagate] field change propagation failed', head.data.fieldId, e);
+    }
   }
 
   // R.9 — snippet staleness: a snippet whose prose was written around this field
