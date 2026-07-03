@@ -5,6 +5,8 @@ import type {
   DocumentTypeId,
   DocumentTypeSectionId,
   DocumentTypeSectionInput,
+  QualityConstraint,
+  QualityStandardId,
   UserId,
   WorkspaceId,
 } from '@arther/types';
@@ -39,9 +41,13 @@ export interface DocumentTypeSectionRow {
   brief_fragment_keys: string[];
   brief_required: boolean;
   default_block_types: BlockType[];
+  /** G0.5/G2.2 — per-section constraint overrides (0004), merged over the type's standard. */
+  quality_overrides: QualityConstraint[];
 }
 
 export interface DocumentTypeDetail extends Omit<DocumentTypeRow, 'section_count'> {
+  /** The Quality Standard this type is held to (0004), or null. */
+  quality_standard_id: QualityStandardId | null;
   sections: DocumentTypeSectionRow[];
 }
 
@@ -68,7 +74,7 @@ export async function listDocumentTypes(
 }
 
 const SECTION_COLUMNS =
-  'id, document_type_id, name, display_order, spec_field_categories, brief_fragment_keys, brief_required, default_block_types';
+  'id, document_type_id, name, display_order, spec_field_categories, brief_fragment_keys, brief_required, default_block_types, quality_overrides';
 
 export async function getDocumentType(
   client: SupabaseClient,
@@ -76,7 +82,7 @@ export async function getDocumentType(
 ): Promise<DocumentTypeDetail | null> {
   const { data, error } = await client
     .from('document_types')
-    .select('id, workspace_id, name, description, built_in, forked_from, archived_at')
+    .select('id, workspace_id, name, description, built_in, forked_from, archived_at, quality_standard_id')
     .eq('id', id)
     .maybeSingle();
   if (error) throw new Error(`getDocumentType: ${error.message}`);
@@ -88,7 +94,9 @@ export async function getDocumentType(
     .order('display_order');
   if (sectionsError) throw new Error(`getDocumentType sections: ${sectionsError.message}`);
   return {
-    ...(data as Omit<DocumentTypeRow, 'section_count'>),
+    ...(data as Omit<DocumentTypeRow, 'section_count'> & {
+      quality_standard_id: QualityStandardId | null;
+    }),
     sections: (sections ?? []) as DocumentTypeSectionRow[],
   };
 }

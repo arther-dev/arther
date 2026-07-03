@@ -7,9 +7,16 @@ import {
   defaultBlockContent,
   INSERTABLE_BLOCK_TYPES,
   insertableBlockLabel,
+  PRODUCT_SCOPED_INSERTABLE_TYPES,
   type BlockContent,
   type InsertableBlockType,
 } from '@arther/types';
+
+// Library items have no product in hand, so product-scoped defaults (spec_table
+// needs a product_id) can't be hand-added here — they arrive via promotion (R.2).
+const LIBRARY_INSERTABLE = INSERTABLE_BLOCK_TYPES.filter(
+  (t) => !(PRODUCT_SCOPED_INSERTABLE_TYPES as readonly InsertableBlockType[]).includes(t),
+);
 import { Button } from '@arther/ui';
 import { RichTextEditor } from '../../../documents/[id]/edit/RichTextEditor';
 
@@ -137,7 +144,7 @@ export function LibraryItemEditor({
           value={insertType}
           onChange={(e) => setInsertType(e.target.value as InsertableBlockType)}
         >
-          {INSERTABLE_BLOCK_TYPES.map((t) => (
+          {LIBRARY_INSERTABLE.map((t) => (
             <option key={t} value={t}>
               {insertableBlockLabel(t)}
             </option>

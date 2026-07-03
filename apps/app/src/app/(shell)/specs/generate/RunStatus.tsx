@@ -9,7 +9,7 @@ import {
   shouldPollRun,
   summarizeRunProgress,
 } from '@arther/types';
-import { getRunStatusAction } from './actions';
+import { getRunStatusAction, retrySectionAction } from './actions';
 import type { RunStatusView } from './run-status';
 
 /**
@@ -45,9 +45,24 @@ export function RunStatus({
 }) {
   const router = useRouter();
   const [view, setView] = useState<RunStatusView>(initial);
+  // G2.6 — which section is retrying (one at a time), and the last retry error.
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState<string | null>(null);
   // Were we watching a live run when the surface mounted? Only then do we open
   // the editor on completion — revisiting a finished run must not yank the user.
   const watchedRef = useRef(!isTerminalRunStatus(initial.status));
+
+  async function retrySection(sectionId: string) {
+    setRetryingId(sectionId);
+    setRetryError(null);
+    try {
+      const result = await retrySectionAction(runId, sectionId);
+      if (result.view) setView(result.view);
+      if (!result.ok) setRetryError(result.error ?? 'Could not retry the section.');
+    } finally {
+      setRetryingId(null);
+    }
+  }
 
   useEffect(() => {
     if (shouldOpenEditorOnCompletion({ watched: watchedRef.current, status: view.status, documentId: view.documentId })) {
@@ -94,12 +109,28 @@ export function RunStatus({
         </p>
       )}
 
+      {retryError ? (
+        <p className="ui-field__error" role="status">
+          {retryError}
+        </p>
+      ) : null}
+
       <ol className="specs-form" aria-label="Sections">
         {view.sections.map((s) => (
           <li key={s.id} className="specs-form--row">
             {s.name}
             <span className={`import-status import-status--${s.status}`}>{s.status}</span>
             {s.error ? <span className="specs-grid__meta">{s.error}</span> : null}
+            {status === 'partial' && view.documentId && s.status === 'failed' ? (
+              <button
+                type="button"
+                className="ui-btn ui-btn--ghost"
+                disabled={retryingId !== null}
+                onClick={() => retrySection(s.id)}
+              >
+                {retryingId === s.id ? 'Retrying…' : 'Retry section'}
+              </button>
+            ) : null}
           </li>
         ))}
       </ol>

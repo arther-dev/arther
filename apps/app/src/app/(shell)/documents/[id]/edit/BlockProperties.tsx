@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import {
   CALLOUT_VARIANTS,
   CHART_TYPES,
@@ -16,19 +17,37 @@ import {
  * Each change produces a new `BlockContent` and commits it through the same
  * editor-gated save path (re-validated by `blockContentSchema`).
  *
- * Covers the prose family + the leaf data/media types (spec_table column config,
- * chart config, toc, code, image/video/gif/hotspot). Container section/step
- * management (accordion, step wizard, safety children) and the field/source
- * pickers (spec_table rows, chart table field) are follow-up slices.
+ * Covers every type with editable structure: the prose family, the leaf
+ * data/media types (spec_table column config, chart config, toc, code,
+ * image/video/gif/hotspot), the containers (accordion panels / wizard steps —
+ * add, remove, reorder, rename, plus their plain paragraph children) and the
+ * safety trio (one shared editor). `snippet` is informative only — a live embed
+ * is managed through its own library/override flow, not edited here. The
+ * field/source pickers (spec_table rows, chart table field) are follow-up slices.
  *
  * Mounted with a `key` of the block id, so local text state resets on selection.
  */
+
+// Narrowed content shapes for the container editors.
+type AccordionContent = Extract<BlockContent, { type: 'accordion' }>;
+type AccordionSection = AccordionContent['sections'][number];
+type StepWizardContent = Extract<BlockContent, { type: 'step_wizard' }>;
+type WizardStep = StepWizardContent['steps'][number];
+type SafetyContent = Extract<BlockContent, { type: 'warning' | 'caution' | 'note' }>;
+/** What an accordion section / wizard step may hold (a superset of SafetyChild). */
+type ContainerChild = AccordionSection['children'][number];
+
 export function BlockProperties({
   content,
   onCommit,
+  documentId,
+  blockId,
 }: {
   content: BlockContent;
   onCommit: (next: BlockContent) => void;
+  /** For links out of the inspector (snippet embed controls); optional. */
+  documentId?: string;
+  blockId?: string;
 }) {
   switch (content.type) {
     case 'section_header':
@@ -218,9 +237,281 @@ export function BlockProperties({
         </>
       );
 
+    case 'warning':
+    case 'caution':
+    case 'note':
+      return <SafetyProps content={content} onCommit={onCommit} />;
+
+    case 'accordion':
+      return <AccordionProps content={content} onCommit={onCommit} />;
+
+    case 'step_wizard':
+      return <StepWizardProps content={content} onCommit={onCommit} />;
+
+    case 'snippet':
+      return (
+        <div className="specs-form">
+          <p className="specs-grid__meta">
+            Live embed of “{content.snippet_name}” — its content follows the library snippet and
+            isn’t edited here. Edit the source in the library, or override it for this document.
+          </p>
+          <Link className="specs-value-button" href={`/snippets/${content.snippet_id}`}>
+            Open the snippet in the library
+          </Link>
+          {documentId && blockId ? (
+            <Link className="specs-value-button" href={`/documents/${documentId}/embeds/${blockId}`}>
+              Override for this document
+            </Link>
+          ) : null}
+        </div>
+      );
+
+    case 'divider':
+      return <p className="specs-grid__meta">A divider has no properties.</p>;
+    case 'page_break':
+      return <p className="specs-grid__meta">A page break has no properties.</p>;
+
     default:
-      return <p className="specs-grid__meta">No editable properties for a {content.type} block yet.</p>;
+      // Exhaustive: every block type has a case above (content is `never` here).
+      return <p className="specs-grid__meta">No editable properties for this block.</p>;
   }
+}
+
+// --- Container editors (G4.2) --------------------------------------------------
+
+/** One shared editor for the safety trio (warning/caution/note differ only in `type`). */
+function SafetyProps({
+  content,
+  onCommit,
+}: {
+  content: SafetyContent;
+  onCommit: (next: BlockContent) => void;
+}) {
+  return (
+    <>
+      <TextProp
+        label="Title"
+        value={content.title ?? ''}
+        onCommit={(v) => onCommit({ ...content, title: v || undefined })}
+      />
+      <ChildrenEditor
+        childrenBlocks={content.children}
+        // ChildrenEditor only edits/adds paragraphs and removes items, so a
+        // SafetyChild[] stays a SafetyChild[] — the cast narrows it back.
+        onChange={(next) => onCommit({ ...content, children: next as SafetyContent['children'] })}
+      />
+    </>
+  );
+}
+
+/** Accordion panels: add / remove / reorder / rename + their paragraph children. */
+function AccordionProps({
+  content,
+  onCommit,
+}: {
+  content: AccordionContent;
+  onCommit: (next: BlockContent) => void;
+}) {
+  const commit = (sections: AccordionSection[]) =>
+    onCommit({ ...content, sections: sections.map((s, i) => ({ ...s, display_order: i })) });
+  return (
+    <PanelList
+      noun="panel"
+      items={content.sections}
+      onChange={commit}
+      makeItem={(i) => ({
+        id: crypto.randomUUID(),
+        title: `Panel ${i + 1}`,
+        display_order: i,
+        default_open: false,
+        children: [],
+      })}
+      renderExtra={(section, i, items) => (
+        <BoolProp
+          label="Open by default"
+          value={section.default_open}
+          onChange={(v) => commit(items.map((s, idx) => (idx === i ? { ...s, default_open: v } : s)))}
+        />
+      )}
+    />
+  );
+}
+
+/** Wizard steps: add / remove / reorder / rename + their paragraph children. */
+function StepWizardProps({
+  content,
+  onCommit,
+}: {
+  content: StepWizardContent;
+  onCommit: (next: BlockContent) => void;
+}) {
+  const commit = (steps: WizardStep[]) =>
+    onCommit({ ...content, steps: steps.map((s, i) => ({ ...s, display_order: i })) });
+  return (
+    <PanelList
+      noun="step"
+      items={content.steps}
+      onChange={commit}
+      makeItem={(i) => ({ id: crypto.randomUUID(), title: `Step ${i + 1}`, display_order: i, children: [] })}
+    />
+  );
+}
+
+/** The shared panel/step list: rename, move up/down, remove, add, edit children. */
+function PanelList<T extends { id: string; title: string; children: ContainerChild[] }>({
+  noun,
+  items,
+  onChange,
+  makeItem,
+  renderExtra,
+}: {
+  noun: string;
+  items: T[];
+  onChange: (next: T[]) => void;
+  makeItem: (index: number) => T;
+  renderExtra?: (item: T, index: number, items: T[]) => ReactNode;
+}) {
+  const move = (i: number, dir: -1 | 1) => {
+    const j = i + dir;
+    if (j < 0 || j >= items.length) return;
+    const next = [...items];
+    [next[i], next[j]] = [next[j]!, next[i]!];
+    onChange(next);
+  };
+  return (
+    <div className="specs-form">
+      {items.map((item, i) => (
+        <div key={item.id} className="specs-release" style={{ display: 'block', marginBottom: 6 }}>
+          <div className="specs-form--row" style={{ gap: 4 }}>
+            <span className="specs-release__tag">
+              {noun} {i + 1}
+            </span>
+            <span style={{ flex: 1 }} />
+            <button
+              type="button"
+              className="specs-value-button"
+              aria-label={`Move ${noun} up`}
+              disabled={i === 0}
+              onClick={() => move(i, -1)}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="specs-value-button"
+              aria-label={`Move ${noun} down`}
+              disabled={i === items.length - 1}
+              onClick={() => move(i, 1)}
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              className="specs-value-button"
+              aria-label={`Remove ${noun}`}
+              onClick={() => onChange(items.filter((_, idx) => idx !== i))}
+            >
+              Remove
+            </button>
+          </div>
+          <TextProp
+            key={`${item.id}:title`}
+            label="Title"
+            value={item.title}
+            onCommit={(v) => onChange(items.map((s, idx) => (idx === i ? { ...s, title: v } : s)))}
+          />
+          {renderExtra?.(item, i, items)}
+          <ChildrenEditor
+            childrenBlocks={item.children}
+            onChange={(children) =>
+              onChange(items.map((s, idx) => (idx === i ? { ...s, children } : s)))
+            }
+          />
+        </div>
+      ))}
+      <button
+        type="button"
+        className="specs-value-button"
+        onClick={() => onChange([...items, makeItem(items.length)])}
+      >
+        + Add {noun}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * A container's children, lean: plain-text paragraph children edit as text (a
+ * commit rewrites the paragraph as one unmarked text node); anything richer
+ * (marks, spec tokens, links, headings, images, nested safety/data blocks) is
+ * listed read-only so the inspector never silently drops formatting or tokens.
+ */
+function ChildrenEditor({
+  childrenBlocks,
+  onChange,
+}: {
+  childrenBlocks: ContainerChild[];
+  onChange: (next: ContainerChild[]) => void;
+}) {
+  const removeAt = (i: number) => onChange(childrenBlocks.filter((_, idx) => idx !== i));
+  return (
+    <div className="specs-form">
+      {childrenBlocks.map((child, i) => {
+        const editable =
+          child.type === 'paragraph' && child.content.nodes.every((n) => n.type === 'text');
+        return (
+          <div key={i} className="specs-form--row" style={{ gap: 4, alignItems: 'flex-start' }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              {editable ? (
+                <TextAreaProp
+                  key={`${i}:${childrenBlocks.length}`}
+                  label={`Paragraph ${i + 1}`}
+                  rows={3}
+                  value={child.content.nodes.map((n) => (n.type === 'text' ? n.text : '')).join('')}
+                  onCommit={(v) =>
+                    onChange(
+                      childrenBlocks.map((c, idx) =>
+                        idx === i && c.type === 'paragraph'
+                          ? {
+                              ...c,
+                              content: {
+                                alignment: c.content.alignment,
+                                nodes: v === '' ? [] : [{ type: 'text', text: v, marks: [] }],
+                              },
+                            }
+                          : c,
+                      ),
+                    )
+                  }
+                />
+              ) : (
+                <p className="specs-grid__meta">
+                  {child.type} content — not editable in the inspector.
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              className="specs-value-button"
+              aria-label={`Remove child ${i + 1}`}
+              onClick={() => removeAt(i)}
+            >
+              Remove
+            </button>
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        className="specs-value-button"
+        onClick={() =>
+          onChange([...childrenBlocks, { type: 'paragraph', content: { alignment: 'left', nodes: [] } }])
+        }
+      >
+        + Add paragraph
+      </button>
+    </div>
+  );
 }
 
 /** Text property — commits on blur (per-keystroke save is debounced into G5). */
@@ -254,10 +545,12 @@ function TextAreaProp({
   label,
   value,
   onCommit,
+  rows = 6,
 }: {
   label: string;
   value: string;
   onCommit: (v: string) => void;
+  rows?: number;
 }) {
   const [draft, setDraft] = useState(value);
   return (
@@ -265,7 +558,7 @@ function TextAreaProp({
       {label}
       <textarea
         className="specs-textarea"
-        rows={6}
+        rows={rows}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => {

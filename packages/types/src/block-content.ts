@@ -387,37 +387,141 @@ export function blockSpecFieldIds(block: BlockContent): string[] {
   return [...out];
 }
 
-// --- Manual block insertion (G4.6) -------------------------------------------
+// --- Manual block insertion (G4.6 / G4.2) -------------------------------------
 //
-// The block types an author can insert by hand in the editor: the prose family
-// (paragraph/heading/callout) edited inline, plus a section header (title via
-// the inspector) and a divider. Data/media/container types are inserted through
-// their own dedicated flows (they need a field/source picker), not this list.
+// The block types an author can insert by hand in the editor: everything a human
+// can sensibly start from scratch and then shape via the inspector's property
+// editors. Two stay out of this list on purpose:
+//   • `snippet` — inserted through its own insert-from-library flow (a live
+//     `snippet_embeds` link, not an empty payload);
+//   • `chart` — its schema requires a real `table_field_id`, and there is no
+//     table-field picker in the inspector yet, so an empty default would be a
+//     dead block the author could never wire up.
 
 export const INSERTABLE_BLOCK_TYPES = [
   'paragraph',
   'heading',
   'callout',
+  'code_block',
   'section_header',
+  'toc',
   'divider',
+  'page_break',
+  'image',
+  'video',
+  'gif',
+  'hotspot_image',
+  'spec_table',
+  'accordion',
+  'step_wizard',
+  'warning',
+  'caution',
+  'note',
 ] as const satisfies readonly BlockType[];
 export type InsertableBlockType = (typeof INSERTABLE_BLOCK_TYPES)[number];
 export const insertableBlockTypeSchema = z.enum(INSERTABLE_BLOCK_TYPES);
 
-/** A valid, empty `BlockContent` for a freshly inserted block of `type`. */
-export function defaultBlockContent(type: InsertableBlockType): BlockContent {
+/**
+ * The editor's insert picker, grouped so 18 types don't render as one flat list.
+ * Every insertable type appears in exactly one group (unit-tested).
+ */
+export const INSERTABLE_BLOCK_GROUPS = [
+  { label: 'Text', types: ['paragraph', 'heading', 'callout', 'code_block'] },
+  { label: 'Structure', types: ['section_header', 'toc', 'divider', 'page_break'] },
+  { label: 'Media', types: ['image', 'video', 'gif'] },
+  { label: 'Data', types: ['spec_table'] },
+  { label: 'Interactive', types: ['accordion', 'step_wizard', 'hotspot_image'] },
+  { label: 'Safety', types: ['warning', 'caution', 'note'] },
+] as const satisfies readonly { label: string; types: readonly InsertableBlockType[] }[];
+
+/**
+ * Insertable types whose empty default needs the document's product scope
+ * (`ctx.productId`). Surfaces without a product in hand (the library item
+ * editor) must exclude these from their pickers.
+ */
+export const PRODUCT_SCOPED_INSERTABLE_TYPES = [
+  'spec_table',
+] as const satisfies readonly InsertableBlockType[];
+
+const emptyRichText = (): RichTextContent => ({ alignment: 'left', nodes: [] });
+const emptyParagraph = () =>
+  ({ type: 'paragraph', content: emptyRichText() }) satisfies BlockContent;
+
+/**
+ * A valid, empty `BlockContent` for a freshly inserted block of `type`.
+ * `ctx.productId` is required for the product-scoped types (spec_table) — the
+ * schema's `product_id` is non-empty, so without it the default won't validate.
+ */
+export function defaultBlockContent(
+  type: InsertableBlockType,
+  ctx?: { productId?: string },
+): BlockContent {
   switch (type) {
     case 'heading':
-      return { type: 'heading', level: 2, content: { alignment: 'left', nodes: [] } };
+      return { type: 'heading', level: 2, content: emptyRichText() };
     case 'callout':
-      return { type: 'callout', variant: 'info', content: { alignment: 'left', nodes: [] } };
+      return { type: 'callout', variant: 'info', content: emptyRichText() };
+    case 'code_block':
+      return { type: 'code_block', content: '' };
     case 'section_header':
       return { type: 'section_header', title: '' };
+    case 'toc':
+      return { type: 'toc', depth: 2 };
     case 'divider':
       return { type: 'divider' };
+    case 'page_break':
+      return { type: 'page_break' };
+    case 'image':
+      return { type: 'image', url: '', storage_key: '', alt_text: '', width: 'full' };
+    case 'video':
+      return { type: 'video', url: '', autoplay: false };
+    case 'gif':
+      return { type: 'gif', url: '', storage_key: '', alt_text: '' };
+    case 'hotspot_image':
+      return { type: 'hotspot_image', url: '', storage_key: '', alt_text: '', pins: [] };
+    case 'spec_table':
+      return {
+        type: 'spec_table',
+        product_id: ctx?.productId ?? '',
+        column_config: {
+          show_min: true,
+          show_typical: true,
+          show_max: true,
+          show_conditions: false,
+          show_source: false,
+          unit_preference: 'workspace_default',
+        },
+        rows: [],
+      };
+    case 'accordion':
+      return {
+        type: 'accordion',
+        sections: [
+          {
+            id: crypto.randomUUID(),
+            title: 'Panel 1',
+            display_order: 0,
+            default_open: true,
+            children: [emptyParagraph()],
+          },
+        ],
+      };
+    case 'step_wizard':
+      return {
+        type: 'step_wizard',
+        steps: [
+          { id: crypto.randomUUID(), title: 'Step 1', display_order: 0, children: [emptyParagraph()] },
+        ],
+      };
+    case 'warning':
+      return { type: 'warning', children: [emptyParagraph()] };
+    case 'caution':
+      return { type: 'caution', children: [emptyParagraph()] };
+    case 'note':
+      return { type: 'note', children: [emptyParagraph()] };
     case 'paragraph':
     default:
-      return { type: 'paragraph', content: { alignment: 'left', nodes: [] } };
+      return emptyParagraph();
   }
 }
 
@@ -428,10 +532,36 @@ export function insertableBlockLabel(type: InsertableBlockType): string {
       return 'Heading';
     case 'callout':
       return 'Callout';
+    case 'code_block':
+      return 'Code block';
     case 'section_header':
       return 'Section header';
+    case 'toc':
+      return 'Table of contents';
     case 'divider':
       return 'Divider';
+    case 'page_break':
+      return 'Page break';
+    case 'image':
+      return 'Image';
+    case 'video':
+      return 'Video';
+    case 'gif':
+      return 'GIF';
+    case 'hotspot_image':
+      return 'Hotspot image';
+    case 'spec_table':
+      return 'Spec table';
+    case 'accordion':
+      return 'Accordion';
+    case 'step_wizard':
+      return 'Step wizard';
+    case 'warning':
+      return 'Warning';
+    case 'caution':
+      return 'Caution';
+    case 'note':
+      return 'Note';
     case 'paragraph':
     default:
       return 'Paragraph';

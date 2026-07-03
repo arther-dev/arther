@@ -5,6 +5,7 @@ import type {
   DocumentRevisionId,
   DocumentState,
   DocumentTypeId,
+  ProductId,
   WorkspaceId,
 } from '@arther/types';
 
@@ -23,6 +24,8 @@ export interface EditContext {
   documentId: DocumentId;
   workspaceId: WorkspaceId;
   documentTypeId: DocumentTypeId;
+  /** The document's product — the scope a product-bound insert default needs (G4.2). */
+  productId: ProductId;
   state: DocumentState;
 }
 
@@ -41,7 +44,7 @@ export async function loadEditContextForRevision(
 
   const { data: doc, error: docErr } = await client
     .from('documents')
-    .select('document_type_id')
+    .select('document_type_id, product_id')
     .eq('id', rev.document_id)
     .maybeSingle();
   if (docErr) throw new Error(`loadEditContextForRevision.document: ${docErr.message}`);
@@ -53,6 +56,7 @@ export async function loadEditContextForRevision(
     workspaceId: rev.workspace_id as WorkspaceId,
     state: rev.state as DocumentState,
     documentTypeId: doc.document_type_id as DocumentTypeId,
+    productId: doc.product_id as ProductId,
   };
 }
 
