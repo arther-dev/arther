@@ -282,6 +282,9 @@ importers:
       '@arther/db':
         specifier: workspace:*
         version: link:../db
+      '@arther/spec-import':
+        specifier: workspace:*
+        version: link:../spec-import
       '@arther/types':
         specifier: workspace:*
         version: link:../types

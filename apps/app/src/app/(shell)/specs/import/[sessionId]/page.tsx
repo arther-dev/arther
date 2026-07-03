@@ -10,10 +10,13 @@ import { formatFieldValue } from '@arther/types';
 import { getSupabaseServer } from '../../../../../lib/supabase/server';
 import { CATEGORIES } from '../../shared';
 import { CommitForm, DiscardButton, RetryForm, ReviewStepForm } from '../ImportForms';
+import { InterpretingPoller } from '../InterpretingPoller';
 import { ImportStepper, type ImportStep } from '../stepper';
 import { parseDecisions, recomputePlan } from '../plan';
 
-/** Retry re-runs Claude interpretation through this route — give it room. */
+/** Retry re-runs Claude interpretation through this route when the durable
+ *  task path is unavailable (no `TRIGGER_SECRET_KEY`) — give the inline
+ *  fallback room. */
 export const maxDuration = 300;
 
 export default async function ImportSessionPage({
@@ -96,11 +99,12 @@ export default async function ImportSessionPage({
   if (session.status !== 'proposed' || !session.interpreted_structure) {
     return (
       <main className="import-canvas">
+        <InterpretingPoller />
         <ImportStepper current="upload" />
         <h1 className="specs-title">Interpreting {filename}…</h1>
         <p className="specs-grid__meta">
-          The structural interpretation is still running — refresh in a moment. If this state
-          persists, the original request was interrupted; start the import again.
+          The structural interpretation is still running — this page refreshes automatically. If
+          this state persists, the interpretation was interrupted; start the import again.
         </p>
         <DiscardButton sessionId={session.id} />
       </main>

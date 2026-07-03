@@ -119,3 +119,96 @@ describe('update_spec_field_value', () => {
     await outsider.end();
   });
 });
+
+/**
+ * Migration 0036 — row-level table diffs (F5.5): the app computes the row
+ * diff (keyed by stable row id) and passes it as p_diff; the RPC stores it
+ * verbatim under diff.rows next to the whole-value before/after.
+ */
+describe('update_spec_field_value with p_diff (0036)', () => {
+  const TABLE_V1 = {
+    columns: [
+      { id: 'temp', name: 'Temperature', unit_id: null, role: 'independent' },
+      { id: 'torque', name: 'Torque', unit_id: null, role: 'dependent' },
+    ],
+    rows: [
+      { id: 'r1', values: { temp: 25, torque: 12 } },
+      { id: 'r2', values: { temp: 50, torque: 10 } },
+    ],
+    interpolation: 'linear',
+  };
+  const TABLE_V2 = {
+    ...TABLE_V1,
+    rows: [
+      { id: 'r1', values: { temp: 25, torque: 12 } },
+      { id: 'r2', values: { temp: 50, torque: 9 } },
+      { id: 'r3', values: { temp: 75, torque: 6 } },
+    ],
+  };
+  // What @arther/types tableRowDiff(TABLE_V1, TABLE_V2) produces — the RPC
+  // stores it verbatim, so a hand-built shape is the honest probe here.
+  const ROW_DIFF = {
+    addedRows: [{ id: 'r3', values: { temp: 75, torque: 6 } }],
+    removedRows: [],
+    changedRows: [
+      {
+        key: 'r2',
+        before: { id: 'r2', values: { temp: 50, torque: 10 } },
+        after: { id: 'r2', values: { temp: 50, torque: 9 } },
+      },
+    ],
+  };
+
+  let tableFieldId: string;
+
+  beforeAll(async () => {
+    const products = await editor`
+      insert into public.products (workspace_id, name, created_by)
+      values (${ws}, 'Servo Drive S3', ${editorId}) returning id
+    `;
+    tableFieldId = (
+      await editor`
+        insert into public.spec_fields (workspace_id, product_id, name, type, category, created_by)
+        values (${ws}, ${products[0]!.id}, 'Torque derating', 'table', 'Mechanical', ${editorId})
+        returning id
+      `
+    )[0]!.id as string;
+  });
+
+  it('stores the app-computed row diff under diff.rows', async () => {
+    await editor`
+      select public.update_spec_field_value(${tableFieldId}, ${editor.json(TABLE_V1)}, 'initial')
+    `;
+    await editor`
+      select public.update_spec_field_value(
+        ${tableFieldId}, ${editor.json(TABLE_V2)}, 'derate harder', ${editor.json(ROW_DIFF)})
+    `;
+    const versions = await editor`
+      select diff from public.field_versions where field_id = ${tableFieldId} order by changed_at
+    `;
+    expect(versions).toHaveLength(2);
+    const diff = asJson(versions[1]!.diff) as Record<string, unknown>;
+    expect(diff.before).toEqual(TABLE_V1);
+    expect(diff.after).toEqual(TABLE_V2);
+    expect(diff.rows).toEqual(ROW_DIFF);
+  });
+
+  it('still resolves the legacy 3-arg call (p_diff defaults to null, no rows key)', async () => {
+    await editor`
+      select public.update_spec_field_value(${tableFieldId}, ${editor.json(TABLE_V1)}, 'revert')
+    `;
+    const versions = await editor`
+      select diff from public.field_versions where field_id = ${tableFieldId} order by changed_at
+    `;
+    const diff = asJson(versions[2]!.diff) as Record<string, unknown>;
+    expect(Object.keys(diff).sort()).toEqual(['after', 'before']);
+    expect(diff.after).toEqual(TABLE_V1);
+  });
+
+  it('keeps versions immutable (prevent_mutation fires even for service role)', async () => {
+    const message = await expectDenied(
+      () => admin`update public.field_versions set note = 'tampered' where field_id = ${tableFieldId}`,
+    );
+    expect(message).toMatch(/immutable/);
+  });
+});

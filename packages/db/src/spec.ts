@@ -4,6 +4,7 @@ import {
   isOverridableFieldType,
   moveInList,
   parseFieldValue,
+  tableRowDiff,
   type ComponentId,
   type FieldType,
   type FieldValue,
@@ -12,6 +13,8 @@ import {
   type ReferenceEdge,
   type ReleaseId,
   type SpecFieldId,
+  type TableRowDiff,
+  type TableValue,
   type UnitId,
   type UserId,
   type WorkspaceId,
@@ -347,10 +350,27 @@ export async function updateFieldValue(
 ): Promise<void> {
   // Zod gate before any write: an invalid shape never reaches the database.
   const parsed = parseFieldValue(input.type, input.value);
+
+  // F5.5 — table fields version with a row-level diff (rows keyed by their
+  // stable row id), computed app-side and stored by the RPC under diff.rows
+  // (migration 0036). One narrow read of the current value; other types keep
+  // the whole-value before/after diff the RPC builds itself.
+  let rowDiff: TableRowDiff | null = null;
+  if (input.type === 'table') {
+    const { data: current, error: readError } = await client
+      .from('spec_fields')
+      .select('value')
+      .eq('id', input.fieldId)
+      .maybeSingle();
+    if (readError) throw new Error(`updateFieldValue: ${readError.message}`);
+    rowDiff = tableRowDiff((current?.value ?? null) as TableValue | null, parsed as TableValue);
+  }
+
   const { error } = await client.rpc('update_spec_field_value', {
     p_field_id: input.fieldId,
     p_value: parsed,
     p_note: input.note ?? null,
+    p_diff: rowDiff,
   });
   if (error) throw new Error(`updateFieldValue: ${error.message}`);
 }
@@ -358,6 +378,11 @@ export async function updateFieldValue(
 export interface FieldVersionRow {
   id: string;
   value: FieldValue | null;
+  /**
+   * Structured diff written by the 0012/0036 RPC: {before, after} for every
+   * type, plus the app-computed row-level table diff under `rows` (F5.5).
+   */
+  diff: { before: unknown; after: unknown; rows?: TableRowDiff } | null;
   note: string | null;
   changed_by: UserId | null;
   changed_at: string;
@@ -369,7 +394,7 @@ export async function listFieldVersions(
 ): Promise<FieldVersionRow[]> {
   const { data, error } = await client
     .from('field_versions')
-    .select('id, value, note, changed_by, changed_at')
+    .select('id, value, diff, note, changed_by, changed_at')
     .eq('field_id', fieldId)
     .order('changed_at', { ascending: false });
   if (error) throw new Error(`listFieldVersions: ${error.message}`);

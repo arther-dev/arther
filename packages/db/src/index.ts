@@ -357,6 +357,7 @@ export {
   getImportSession,
   listImportSessions,
   loadCurrentSpecState,
+  setImportSessionTriggerRun,
   updateImportSession,
   type ImportInterpretation,
   type ImportSessionRow,

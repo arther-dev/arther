@@ -11,6 +11,7 @@ export * from './format';
 export * from './units';
 export * from './reference-graph';
 export * from './table-paste';
+export * from './table-diff';
 export * from './brief';
 export * from './block-content';
 export * from './comment';
