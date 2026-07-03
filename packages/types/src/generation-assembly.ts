@@ -37,14 +37,28 @@ export interface GenerationCommitBlock {
   textContent?: string | null;
   /** Fields this block cites — resolved to current versions in the commit RPC. */
   specRefs?: { fieldId: SpecFieldId }[];
-  /** G7.3 — the product-brief fragment this block's narrative drew from; the app
-   *  writes a block_brief_reference (with the fragment's content snapshot) after
-   *  commit. Null/absent for blocks not sourced from the brief. */
+  /** G7.3 — the product-brief fragment this block's narrative drew from (raw
+   *  attribution from the assembler); callers translate it into `briefRef`
+   *  before commit. Null/absent for blocks not sourced from the brief. */
   briefKey?: string | null;
-  /** G2.7 — set on a placeholder block standing in for a required-but-empty brief
-   *  fragment; the app writes a placeholder_brief_reference after commit so filling
-   *  the fragment can offer to regenerate this block (G7.2). */
+  /** G2.7 — set on a placeholder block standing in for a required-but-empty
+   *  brief fragment; callers translate it into `placeholderRef` before commit. */
   placeholderBriefKey?: string | null;
+  /** The block_brief_references row the 0032 RPC writes in the SAME transaction
+   *  as the block (G7.3 spine; was a best-effort post-commit write before). */
+  briefRef?: {
+    briefId: string;
+    fragmentKey: string;
+    contentSnapshot?: string | null;
+  } | null;
+  /** The placeholder_brief_references row the 0032 RPC writes transactionally
+   *  (G2.7/G7.2 spine). */
+  placeholderRef?: {
+    entityType: 'product' | 'component';
+    entityId: string;
+    fragmentKey: string;
+    sectionName?: string | null;
+  } | null;
 }
 
 /** What the spec graph supplies for one referenced field at resolution time. */

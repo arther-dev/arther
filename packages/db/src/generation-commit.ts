@@ -16,11 +16,18 @@ import { scopedServiceQuery, type WorkspaceScope } from './guard';
  */
 export type { GenerationCommitBlock };
 
+export interface GenerationCommitResult {
+  documentId: DocumentId;
+  /** Committed block ids in insertion (= submitted array) order — for per-block
+   *  follow-ups (variant scopes, merge-conflict versions) without a tree reload. */
+  blockIds: string[];
+}
+
 export async function commitGeneration(
   service: SupabaseClient,
   scope: WorkspaceScope,
   input: { runId: GenerationRunId; title: string; blocks: GenerationCommitBlock[] },
-): Promise<DocumentId> {
+): Promise<GenerationCommitResult> {
   return scopedServiceQuery(scope, async () => {
     const blocks = input.blocks.map((block) => ({
       type: block.type,
@@ -29,6 +36,21 @@ export async function commitGeneration(
       degradation: block.degradation ?? {},
       text_content: block.textContent ?? null,
       spec_refs: (block.specRefs ?? []).map((ref) => ({ field_id: ref.fieldId })),
+      brief_ref: block.briefRef
+        ? {
+            brief_id: block.briefRef.briefId,
+            fragment_key: block.briefRef.fragmentKey,
+            content_snapshot: block.briefRef.contentSnapshot ?? null,
+          }
+        : null,
+      placeholder_ref: block.placeholderRef
+        ? {
+            entity_type: block.placeholderRef.entityType,
+            entity_id: block.placeholderRef.entityId,
+            fragment_key: block.placeholderRef.fragmentKey,
+            section_name: block.placeholderRef.sectionName ?? null,
+          }
+        : null,
     }));
     const { data, error } = await service.rpc('commit_generation', {
       p_run_id: input.runId,
@@ -36,6 +58,7 @@ export async function commitGeneration(
       p_blocks: blocks,
     });
     if (error) throw rpcError('commitGeneration', error);
-    return data as DocumentId;
+    const row = data as { document_id: string; block_ids: string[] };
+    return { documentId: row.document_id as DocumentId, blockIds: row.block_ids ?? [] };
   });
 }

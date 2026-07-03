@@ -1,13 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   blockContentSchema,
-  blockBriefReferenceInputSchema,
   blockSpecReferenceInputSchema,
   blockTextContentSchema,
   degradationConfigSchema,
-  placeholderBriefReferenceInputSchema,
   slugifyTitle,
-  type BlockBriefReferenceId,
   type BlockContent,
   type BlockId,
   type BlockInput,
@@ -16,15 +13,12 @@ import {
   type BlockSpecReferenceId,
   type BlockType,
   type BrandProfileId,
-  type BriefEntityType,
   type DegradationConfig,
   type DocumentId,
   type DocumentRevisionId,
   type DocumentState,
   type DocumentTypeId,
   type FieldVersionId,
-  type PlaceholderBriefReferenceId,
-  type ProductBriefId,
   type ProductId,
   type ReleaseId,
   type SpecFieldId,
@@ -506,109 +500,6 @@ export async function addSpecReference(
     .single();
   if (error) throw new Error(`addSpecReference: ${error.message}`);
   return data.id as BlockSpecReferenceId;
-}
-
-export interface BriefReferenceInput {
-  workspaceId: WorkspaceId;
-  documentId: DocumentId;
-  blockId: BlockId;
-  briefId: ProductBriefId;
-  fragmentKey: string;
-  contentSnapshot?: string;
-}
-
-function briefReferenceRow(input: BriefReferenceInput) {
-  const ref = blockBriefReferenceInputSchema.parse({
-    blockId: input.blockId,
-    briefId: input.briefId,
-    fragmentKey: input.fragmentKey,
-    contentSnapshot: input.contentSnapshot,
-  });
-  return {
-    workspace_id: input.workspaceId,
-    document_id: input.documentId,
-    block_id: ref.blockId,
-    brief_id: ref.briefId,
-    fragment_key: ref.fragmentKey,
-    content_snapshot: ref.contentSnapshot ?? null,
-  };
-}
-
-export async function addBriefReference(
-  client: SupabaseClient,
-  input: BriefReferenceInput,
-): Promise<BlockBriefReferenceId> {
-  const { data, error } = await client
-    .from('block_brief_references')
-    .insert(briefReferenceRow(input))
-    .select('id')
-    .single();
-  if (error) throw new Error(`addBriefReference: ${error.message}`);
-  return data.id as BlockBriefReferenceId;
-}
-
-/** Bulk variant of `addBriefReference` — a generation's references land in one insert. */
-export async function addBriefReferences(
-  client: SupabaseClient,
-  inputs: BriefReferenceInput[],
-): Promise<void> {
-  if (inputs.length === 0) return;
-  const { error } = await client.from('block_brief_references').insert(inputs.map(briefReferenceRow));
-  if (error) throw new Error(`addBriefReferences: ${error.message}`);
-}
-
-export interface PlaceholderReferenceInput {
-  workspaceId: WorkspaceId;
-  documentId: DocumentId;
-  blockId: BlockId;
-  entityType: BriefEntityType;
-  entityId: string;
-  fragmentKey: string;
-  sectionName?: string;
-}
-
-function placeholderReferenceRow(input: PlaceholderReferenceInput) {
-  const ref = placeholderBriefReferenceInputSchema.parse({
-    blockId: input.blockId,
-    entityType: input.entityType,
-    entityId: input.entityId,
-    fragmentKey: input.fragmentKey,
-    sectionName: input.sectionName,
-  });
-  return {
-    workspace_id: input.workspaceId,
-    document_id: input.documentId,
-    block_id: ref.blockId,
-    entity_type: ref.entityType,
-    entity_id: ref.entityId,
-    fragment_key: ref.fragmentKey,
-    section_name: ref.sectionName ?? null,
-  };
-}
-
-export async function addPlaceholderReference(
-  client: SupabaseClient,
-  input: PlaceholderReferenceInput,
-): Promise<PlaceholderBriefReferenceId> {
-  const { data, error } = await client
-    .from('placeholder_brief_references')
-    .insert(placeholderReferenceRow(input))
-    .select('id')
-    .single();
-  if (error) throw new Error(`addPlaceholderReference: ${error.message}`);
-  return data.id as PlaceholderBriefReferenceId;
-}
-
-/** Bulk variant of `addPlaceholderReference` — a generation's placeholders land in one insert. */
-export async function addPlaceholderReferences(
-  client: SupabaseClient,
-  inputs: PlaceholderReferenceInput[],
-): Promise<void> {
-  if (inputs.length === 0) return;
-  const { error } = await client
-    .from('placeholder_brief_references')
-    .insert(inputs.map(placeholderReferenceRow));
-  if (error) throw new Error(`addPlaceholderReferences: ${error.message}`);
 }
 
 export async function listSpecReferences(

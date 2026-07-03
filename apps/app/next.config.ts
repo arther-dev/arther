@@ -8,6 +8,10 @@ const nextConfig: NextConfig = {
     '@arther/block-renderer',
     '@arther/config',
     '@arther/db',
+    // Only the './generation-runner' subpath (the shared inline-fallback runner)
+    // and root-barrel TYPES are imported — never the task runtime or the
+    // Trigger.dev SDK (packages/jobs/src/index.ts).
+    '@arther/jobs',
     '@arther/rate-limit',
     '@arther/spec-import',
     '@arther/types',

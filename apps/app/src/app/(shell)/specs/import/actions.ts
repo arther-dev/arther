@@ -32,6 +32,7 @@ import {
 } from '@arther/spec-import';
 import { parseFieldValue, type ProductId, type SpecFieldId } from '@arther/types';
 import { authorizeAction } from '../../../../lib/authorize';
+import { triggerSpecChangePropagation } from '../../../../lib/trigger-propagation';
 import { CATEGORIES } from '../shared';
 import { parseDecisions, recomputePlan } from './plan';
 
@@ -408,23 +409,33 @@ export async function commitImportAction(
 
   // G6.2b — ONE batch propagation for the whole session: cascade every changed
   // value into citing documents' working copies and coalesce prose review items
-  // per (document, section, assignee). Best-effort — values are committed and
-  // staleness still reads correctly, so a propagation hiccup must not fail the
-  // commit. Only existing fields whose value moved (`set_value`) can have stale
-  // references; newly created fields are cited by nothing yet.
-  try {
-    const changedFieldIds = plan.mutations
-      .filter((m): m is Extract<PlannedMutation, { kind: 'set_value' }> => m.kind === 'set_value')
-      .map((m) => m.fieldId as SpecFieldId);
-    if (changedFieldIds.length > 0) {
-      await propagateImportBatch(
-        createServiceClient(),
-        { workspaceId: auth.workspace.id },
-        { fieldIds: changedFieldIds, changedBy: auth.userId },
-      );
+  // per (document, section, assignee). Durable-first (G1.2): with
+  // `TRIGGER_SECRET_KEY` the `propagate-spec-change` task does the work on
+  // Trigger.dev's compute; otherwise it runs inline. Best-effort either way —
+  // values are committed and staleness still reads correctly, so a propagation
+  // (or enqueue) hiccup must not fail the commit. Only existing fields whose
+  // value moved (`set_value`) can have stale references; newly created fields
+  // are cited by nothing yet.
+  const changedFieldIds = plan.mutations
+    .filter((m): m is Extract<PlannedMutation, { kind: 'set_value' }> => m.kind === 'set_value')
+    .map((m) => m.fieldId as SpecFieldId);
+  if (changedFieldIds.length > 0) {
+    const propagationEnqueued = await triggerSpecChangePropagation({
+      workspaceId: auth.workspace.id,
+      changedBy: auth.userId,
+      importSession: { sessionId: loaded.session.id, fieldIds: changedFieldIds },
+    });
+    if (!propagationEnqueued) {
+      try {
+        await propagateImportBatch(
+          createServiceClient(),
+          { workspaceId: auth.workspace.id },
+          { fieldIds: changedFieldIds, changedBy: auth.userId },
+        );
+      } catch (e) {
+        console.error('[propagate] import batch propagation failed', loaded.session.id, e);
+      }
     }
-  } catch (e) {
-    console.error('[propagate] import batch propagation failed', loaded.session.id, e);
   }
 
   revalidatePath('/specs');

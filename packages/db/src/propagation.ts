@@ -39,8 +39,9 @@ import { resolveDomainOwnersForDocument } from './domain-ownership';
  * share one write core below — they differ only in the review/notification
  * fan-out (per-section action items vs. a coalesced per-assignee digest).
  *
- * Inline today (like generation), behind the field-save action; it moves onto the
- * Trigger.dev durable runner once that is provisioned (G1.2).
+ * Runs on the Trigger.dev durable runner (the `propagate-spec-change` task, G1.2)
+ * when `TRIGGER_SECRET_KEY` is provisioned; keyless envs (CI/local) run it inline
+ * behind the field-save action as the best-effort fallback.
  */
 export interface PropagationSummary {
   documentsTouched: number;
@@ -432,7 +433,8 @@ export async function propagateFieldChange(
  * than one per field. The structured auto-update (token rewrite + anchor advance)
  * is identical to the single-field path (the shared core above); only the
  * review/notification fan-out is coalesced. Best-effort, behind the import
- * commit; moves onto the durable runner with G1.2. (Cross-document, per-assignee
+ * commit; durable via the `propagate-spec-change` task when provisioned (G1.2),
+ * inline otherwise. (Cross-document, per-assignee
  * digest delivery is the Feature 6 notification system's job — this coalesces
  * the dashboard items it reads.)
  */
