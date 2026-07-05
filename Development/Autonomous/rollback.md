@@ -38,4 +38,5 @@ If several bad merges compounded and reverting individually is hopeless:
   `human-approved`) precisely because they aren't cleanly reversible.
 - Ensure **PITR or daily backups** are enabled on whatever DB the agents target (the *staging*
   project — never prod). Confirm this before the trip; restoring data is the owner's lever of last
-  resort. See [GO-LIVE.md](./GO-LIVE.md).
+  resort. See [GO-LIVE.md](./GO-LIVE.md). The step-by-step restore procedure (scratch-project
+  restore, PITR, verification boot) is [restore-runbook.md](./restore-runbook.md).

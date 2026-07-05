@@ -16,6 +16,7 @@ import {
   type ImportSessionRow,
 } from '@arther/db';
 import {
+  loadWorkspaceCategories,
   runImportInterpretation,
   type ImportRunnerContext,
 } from '@arther/jobs/import-runner';
@@ -33,7 +34,6 @@ import {
   triggerImportInterpretation,
   triggerSpecChangePropagation,
 } from '../../../../lib/trigger-propagation';
-import { CATEGORIES } from '../shared';
 import { parseDecisions, recomputePlan } from './plan';
 
 export interface ImportFormState {
@@ -121,9 +121,10 @@ export async function uploadAndInterpretAction(
     ? false
     : await enqueueInterpretation(auth, sessionId, targetProductId ?? null);
   if (!enqueued) {
-    await runImportInterpretation(inlineRunnerContext(auth, sessionId, targetProductId ?? null), {
-      workbook,
-    });
+    await runImportInterpretation(
+      await inlineRunnerContext(auth, sessionId, targetProductId ?? null),
+      { workbook },
+    );
   }
   redirect(`/specs/import/${sessionId}`);
 }
@@ -137,19 +138,22 @@ function sanitizeFilename(name: string): string {
  * (`@arther/jobs/import-runner`), used durably by the `interpret-import` task
  * and inline here as the fallback. The inline path keeps the user-JWT client
  * for reads AND writes — exactly the pre-runner behavior (RLS stays active).
+ * Categories come from the workspace's `spec_categories` rows via the same
+ * `loadWorkspaceCategories` the durable task uses (F5.1) — custom categories
+ * are part of the interpretation vocabulary on both paths.
  */
-function inlineRunnerContext(
+async function inlineRunnerContext(
   auth: Authorized,
   sessionId: string,
   targetProductId: ProductId | null,
-): ImportRunnerContext {
+): Promise<ImportRunnerContext> {
   return {
     reads: auth.supabase,
     writes: auth.supabase,
     workspaceId: auth.workspace.id,
     sessionId,
     targetProductId,
-    categories: CATEGORIES,
+    categories: await loadWorkspaceCategories(auth.supabase, auth.workspace.id),
     userId: auth.userId,
   };
 }
@@ -235,7 +239,7 @@ export async function retryInterpretationAction(
   const enqueued = await enqueueInterpretation(auth, session.id, session.target_product_id);
   if (!enqueued) {
     await runImportInterpretation(
-      inlineRunnerContext(auth, session.id, session.target_product_id),
+      await inlineRunnerContext(auth, session.id, session.target_product_id),
       { workbook },
     );
   }

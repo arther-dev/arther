@@ -5,6 +5,9 @@ import { fieldTypeSchema } from '@arther/types';
 import { Button, TextField } from '@arther/ui';
 import { createFieldAction, type SpecsFormState } from './actions';
 
+/** Sentinel for the "+ New category…" option — matched in createFieldAction. */
+const NEW_CATEGORY = '__new__';
+
 export function AddFieldForm({
   ownerKind,
   ownerId,
@@ -12,10 +15,12 @@ export function AddFieldForm({
 }: {
   ownerKind: 'product' | 'component';
   ownerId: string;
+  /** The workspace's `spec_categories` names (listCategories) — not the seed constant. */
   categories: string[];
 }) {
   const [state, action, pending] = useActionState<SpecsFormState, FormData>(createFieldAction, {});
   const [type, setType] = useState('scalar');
+  const [category, setCategory] = useState(categories[0] ?? NEW_CATEGORY);
   const needsOptions = type === 'enum' || type === 'multi_enum';
   return (
     <form action={action} className="specs-form specs-form--row" noValidate>
@@ -58,14 +63,30 @@ export function AddFieldForm({
         <label className="ui-field__label" htmlFor={`field-category-${ownerId}`}>
           Category
         </label>
-        <select id={`field-category-${ownerId}`} name="category" className="ui-field__input">
+        <select
+          id={`field-category-${ownerId}`}
+          name="category"
+          className="ui-field__input"
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+        >
           {categories.map((c) => (
             <option key={c} value={c}>
               {c}
             </option>
           ))}
+          <option value={NEW_CATEGORY}>+ New category…</option>
         </select>
       </div>
+      {category === NEW_CATEGORY ? (
+        <TextField
+          id={`field-new-category-${ownerId}`}
+          name="newCategory"
+          label="New category"
+          placeholder="Acoustics"
+          hint="Added to the workspace list — owners/admins only."
+        />
+      ) : null}
       <Button type="submit" size="sm" disabled={pending} data-arther-spotlight="add-field">
         {pending ? 'Adding…' : 'Add field'}
       </Button>

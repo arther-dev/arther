@@ -98,6 +98,14 @@ export {
   type UnitRow,
 } from './spec';
 export {
+  createCategory,
+  createUnit,
+  listCategories,
+  listCustomUnits,
+  type CustomUnitRow,
+  type SpecCategoryRow,
+} from './registry';
+export {
   deleteBriefFragment,
   getEntityBrief,
   listBriefKeyUsage,

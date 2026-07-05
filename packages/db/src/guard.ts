@@ -3,8 +3,14 @@ import type { WorkspaceId } from '@arther/types';
 /**
  * Service-role queries bypass RLS, so tenancy must be carried explicitly:
  * every service-role data path MUST be scoped to a workspace (Phase 1 F1.6,
- * ADR-010). This runtime guard is the enforcement point until the type-aware
- * lint rule lands (see eslint.config.mjs note).
+ * ADR-010). Enforcement is two-layered:
+ *
+ *  - runtime — this guard: scopedServiceQuery() refuses to run without a
+ *    UUID workspaceId, and hands the operation the same scope it validated;
+ *  - lint — eslint.config.mjs (F1.6 blocks): importing `createServiceClient`
+ *    outside the explicit allowlist fails lint, and app code may not build
+ *    queries on a service client directly (`service.from/.rpc/.storage`) —
+ *    it must call an @arther/db function, which lands back here.
  */
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

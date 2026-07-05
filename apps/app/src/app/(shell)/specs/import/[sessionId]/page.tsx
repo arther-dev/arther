@@ -1,5 +1,11 @@
 import Link from 'next/link';
-import { getActiveWorkspace, getImportSession, listUnits, type UnitRow } from '@arther/db';
+import {
+  getActiveWorkspace,
+  getImportSession,
+  listCategories,
+  listUnits,
+  type UnitRow,
+} from '@arther/db';
 import type {
   ImportPlan,
   NormalizedComponent,
@@ -119,10 +125,15 @@ export default async function ImportSessionPage({
     : 'structure';
 
   const decisions = parseDecisions(session);
-  const [{ plan }, units] = await Promise.all([
+  const [{ plan }, units, workspaceCategories] = await Promise.all([
     recomputePlan(supabase, workspace.id, session, decisions),
     listUnits(supabase, workspace.id),
+    listCategories(supabase, workspace.id),
   ]);
+  // F5.1 — review dropdowns offer the workspace's spec_categories (custom ones
+  // included); the seed constant is only the empty-list fallback.
+  const categoryNames =
+    workspaceCategories.length > 0 ? workspaceCategories.map((c) => c.name) : CATEGORIES;
   const normalized = session.interpreted_structure.normalized;
   const warnings = session.interpreted_structure.warnings;
   const isReimport =
@@ -155,6 +166,7 @@ export default async function ImportSessionPage({
           decisions={decisions}
           byKey={byKey}
           units={units}
+          categories={categoryNames}
         />
       ) : null}
       {step === 'validate' ? (
@@ -258,12 +270,15 @@ function FieldsStep({
   decisions,
   byKey,
   units,
+  categories,
 }: {
   sessionId: string;
   normalized: { productFields: NormalizedField[]; components: NormalizedComponent[] };
   decisions: Decisions;
   byKey: Map<string, PlannedMutation>;
   units: UnitRow[];
+  /** The workspace's category list (listCategories) — the review vocabulary. */
+  categories: string[];
 }) {
   const owners: Array<{ label: string; fields: NormalizedField[] }> = [
     { label: 'Product', fields: normalized.productFields },
@@ -355,7 +370,11 @@ function FieldsStep({
                         defaultValue={d?.category ?? field.category}
                         aria-label={`Category for ${field.name}`}
                       >
-                        {CATEGORIES.map((c) => (
+                        {/* Keep an off-list interpreted/decided category selectable. */}
+                        {(categories.includes(d?.category ?? field.category)
+                          ? categories
+                          : [...categories, d?.category ?? field.category]
+                        ).map((c) => (
                           <option key={c} value={c}>
                             {c}
                           </option>

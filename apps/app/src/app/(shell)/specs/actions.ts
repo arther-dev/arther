@@ -3,16 +3,19 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { z } from 'zod';
+import { roleAllows } from '@arther/authz';
 import {
   addComponentToProduct,
   addFieldComment,
   clearComponentOverride,
   DbRuleError,
+  createCategory,
   createComponent,
   createProduct,
   createRelease,
   createServiceClient,
   createSpecField,
+  listCategories,
   deleteBriefFragment,
   deleteRelease,
   dispatchNotification,
@@ -93,6 +96,9 @@ export async function createProductAction(
   redirect(`/specs?product=${productId}`);
 }
 
+/** Sentinel the AddFieldForm's "+ New category…" option submits. */
+const NEW_CATEGORY = '__new__';
+
 const fieldSchema = z
   .object({
     ownerKind: z.enum(['product', 'component']),
@@ -100,6 +106,7 @@ const fieldSchema = z
     name: requiredText('Name the field.'),
     type: fieldTypeSchema,
     category: requiredText('Categorise the field.', TEXT_LIMITS.category),
+    newCategory: optionalText(TEXT_LIMITS.category),
     unitId: z.string().uuid().optional().or(z.literal('')),
     options: optionalText(TEXT_LIMITS.options),
   })
@@ -128,6 +135,37 @@ export async function createFieldAction(
   const auth = await authorize();
   if ('error' in auth) return { error: auth.error };
 
+  // F5.1 — the workspace's `spec_categories` list is the category authority,
+  // not the UI seed constant. "+ New category…" (or any unknown name) means a
+  // registry write first — and the 0003 `categories_write` RLS is owner/admin
+  // only, so editors get an honest message instead of a row-level refusal.
+  let category = parsed.data.category;
+  if (category === NEW_CATEGORY) {
+    if (!parsed.data.newCategory) return { error: 'Name the new category.' };
+    category = parsed.data.newCategory;
+  }
+  const workspaceCategories = await listCategories(auth.supabase, auth.workspace.id);
+  if (!workspaceCategories.some((c) => c.name === category)) {
+    if (!roleAllows(auth.workspace.role, 'workspace.manage')) {
+      return {
+        error:
+          'Only workspace owners and admins can add categories — pick an existing one or ask an admin (Settings → Spec registry).',
+      };
+    }
+    try {
+      await createCategory(auth.supabase, {
+        workspaceId: auth.workspace.id,
+        name: category,
+        createdBy: auth.userId,
+      });
+    } catch (e) {
+      // A DbRuleError here means the name already exists (e.g. hidden, or a
+      // concurrent create) — the category is usable, proceed with the field.
+      if (!(e instanceof DbRuleError)) return { error: 'Could not create the category.' };
+    }
+    revalidatePath('/settings/spec-registry');
+  }
+
   await createSpecField(auth.supabase, {
     workspaceId: auth.workspace.id,
     productId:
@@ -136,7 +174,7 @@ export async function createFieldAction(
       parsed.data.ownerKind === 'component' ? (parsed.data.ownerId as ComponentId) : undefined,
     name: parsed.data.name,
     type: parsed.data.type,
-    category: parsed.data.category,
+    category,
     unitId: parsed.data.unitId ? (parsed.data.unitId as UnitId) : undefined,
     options:
       parsed.data.type === 'enum' || parsed.data.type === 'multi_enum'

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createAiGateway } from '@arther/ai-gateway';
 import {
   getImportSession,
+  listCategories,
   listUnits,
   loadCurrentSpecState,
   updateImportSession,
@@ -37,8 +38,8 @@ export interface ImportRunnerContext {
   workspaceId: WorkspaceId;
   sessionId: string;
   targetProductId: ProductId | null;
-  /** Workspace field categories for the prompt + normalisation. The app passes
-   *  its CATEGORIES constant; the task loads them via `loadWorkspaceCategories`. */
+  /** Workspace field categories for the prompt + normalisation. Both the app's
+   *  inline path and the task load them via `loadWorkspaceCategories`. */
   categories: string[];
   /** `updated_by` attribution on every session write. */
   userId: UserId;
@@ -58,21 +59,17 @@ const BUILT_IN_CATEGORIES = [
 ];
 
 /**
- * The task's category source: the workspace's `spec_categories` rows (seeded by
- * 0003, admin-editable in Settings), falling back to the built-in seed list so
- * an interpretation never runs with an empty category vocabulary.
+ * The import's category source (durable task AND the app's inline path): the
+ * workspace's `spec_categories` rows via the one repository read
+ * (`listCategories` — hidden excluded, display order), falling back to the
+ * built-in seed list so an interpretation never runs with an empty category
+ * vocabulary.
  */
 export async function loadWorkspaceCategories(
   client: SupabaseClient,
   workspaceId: WorkspaceId,
 ): Promise<string[]> {
-  const { data, error } = await client
-    .from('spec_categories')
-    .select('name')
-    .eq('workspace_id', workspaceId)
-    .order('display_order', { ascending: true });
-  if (error) throw new Error(`loadWorkspaceCategories: ${error.message}`);
-  const names = (data ?? []).map((row) => row.name as string);
+  const names = (await listCategories(client, workspaceId)).map((row) => row.name);
   return names.length > 0 ? names : BUILT_IN_CATEGORIES;
 }
 
