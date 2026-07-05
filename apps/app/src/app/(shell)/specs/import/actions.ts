@@ -3,7 +3,6 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { z } from 'zod';
-import { createAiGateway } from '@arther/ai-gateway';
 import { rateLimit } from '@arther/rate-limit';
 import {
   commitImportSession,
@@ -11,20 +10,19 @@ import {
   createServiceClient,
   DbRuleError,
   getImportSession,
-  listUnits,
-  loadCurrentSpecState,
   propagateImportBatch,
+  setImportSessionTriggerRun,
   updateImportSession,
-  type ImportInterpretation,
   type ImportSessionRow,
 } from '@arther/db';
 import {
-  buildInterpretationPrompt,
+  loadWorkspaceCategories,
+  runImportInterpretation,
+  type ImportRunnerContext,
+} from '@arther/jobs/import-runner';
+import {
   importDecisionsSchema,
-  interpretedImportSchema,
-  normalizeImport,
   parseWorkbook,
-  reconcile,
   SpreadsheetParseError,
   type ImportDecisions,
   type ParsedWorkbook,
@@ -32,8 +30,10 @@ import {
 } from '@arther/spec-import';
 import { parseFieldValue, type ProductId, type SpecFieldId } from '@arther/types';
 import { authorizeAction } from '../../../../lib/authorize';
-import { triggerSpecChangePropagation } from '../../../../lib/trigger-propagation';
-import { CATEGORIES } from '../shared';
+import {
+  triggerImportInterpretation,
+  triggerSpecChangePropagation,
+} from '../../../../lib/trigger-propagation';
 import { parseDecisions, recomputePlan } from './plan';
 
 export interface ImportFormState {
@@ -110,7 +110,22 @@ export async function uploadAndInterpretAction(
       .eq('id', sessionId);
   }
 
-  await interpretAndPropose(auth, sessionId, workbook, targetProductId ?? null);
+  // ADR-006 — durable-first: with `TRIGGER_SECRET_KEY` the `interpret-import`
+  // task does the AI call on Trigger.dev's compute (it re-parses the stored
+  // upload), so we redirect immediately and the session page shows the
+  // 'interpreting' state (F7.7). The durable path requires the storage upload
+  // to have landed — without `file_storage_key` the task can't load its input,
+  // so fall back inline (the parsed bytes are still in hand), same as when the
+  // key is absent or the enqueue fails.
+  const enqueued = uploaded.error
+    ? false
+    : await enqueueInterpretation(auth, sessionId, targetProductId ?? null);
+  if (!enqueued) {
+    await runImportInterpretation(
+      await inlineRunnerContext(auth, sessionId, targetProductId ?? null),
+      { workbook },
+    );
+  }
   redirect(`/specs/import/${sessionId}`);
 }
 
@@ -119,88 +134,57 @@ function sanitizeFilename(name: string): string {
 }
 
 /**
- * F7.2/F7.3: Claude structural interpretation → registry normalisation →
- * SpecReconciler plan, persisted on the session (F7.7). Failures land in
- * status='failed' with an honest message — never a half-written proposal.
+ * F7.2/F7.3 — the interpretation itself lives in the shared runner
+ * (`@arther/jobs/import-runner`), used durably by the `interpret-import` task
+ * and inline here as the fallback. The inline path keeps the user-JWT client
+ * for reads AND writes — exactly the pre-runner behavior (RLS stays active).
+ * Categories come from the workspace's `spec_categories` rows via the same
+ * `loadWorkspaceCategories` the durable task uses (F5.1) — custom categories
+ * are part of the interpretation vocabulary on both paths.
  */
-async function interpretAndPropose(
+async function inlineRunnerContext(
   auth: Authorized,
   sessionId: string,
-  workbook: ParsedWorkbook,
   targetProductId: ProductId | null,
-): Promise<void> {
-  await updateImportSession(auth.supabase, sessionId, {
-    status: 'interpreting',
+): Promise<ImportRunnerContext> {
+  return {
+    reads: auth.supabase,
+    writes: auth.supabase,
+    workspaceId: auth.workspace.id,
+    sessionId,
+    targetProductId,
+    categories: await loadWorkspaceCategories(auth.supabase, auth.workspace.id),
     userId: auth.userId,
+  };
+}
+
+/**
+ * Enqueue the durable `interpret-import` task and record its run handle in
+ * `import_sessions.trigger_run_id` (ADR-006). Returns whether the task was
+ * actually enqueued — `false` means run the shared runner inline. The handle
+ * write is best-effort traceability; the state machine doesn't depend on it.
+ */
+async function enqueueInterpretation(
+  auth: Authorized,
+  sessionId: string,
+  targetProductId: ProductId | null,
+): Promise<boolean> {
+  const runHandleId = await triggerImportInterpretation({
+    sessionId,
+    workspaceId: auth.workspace.id,
+    targetProductId,
+    requestedBy: auth.userId,
   });
-
-  const gateway = createAiGateway({
-    apiKey: process.env.ANTHROPIC_API_KEY,
-    onUsage: (usage) => console.info('[ai-gateway] import interpretation', JSON.stringify(usage)),
-  });
-  if (!gateway.provisioned) {
-    await updateImportSession(auth.supabase, sessionId, {
-      status: 'failed',
-      error:
-        'AI interpretation isn’t provisioned yet (ANTHROPIC_API_KEY, IMPLEMENTATION_PLAN.md §6). The uploaded file is kept — retry once the key is set.',
-      userId: auth.userId,
-    });
-    return;
-  }
-
-  const units = await listUnits(auth.supabase, auth.workspace.id);
-  let targetProductName: string | null = null;
-  if (targetProductId) {
-    const { data } = await auth.supabase
-      .from('products')
-      .select('name')
-      .eq('id', targetProductId)
-      .maybeSingle();
-    targetProductName = (data?.name as string) ?? null;
-  }
-
+  if (!runHandleId) return false;
   try {
-    const { system, user } = buildInterpretationPrompt({
-      workbook,
-      units,
-      categories: CATEGORIES,
-      targetProductName,
-    });
-    const interpreted = await gateway.structured({
-      schema: interpretedImportSchema,
-      system,
-      user,
-    });
-    const normalized = normalizeImport(interpreted, workbook, units, CATEGORIES);
-    const interpretation: ImportInterpretation = {
-      interpreted,
-      normalized,
-      warnings: normalized.warnings,
-    };
-    const current = await loadCurrentSpecState(auth.supabase, {
-      workspaceId: auth.workspace.id,
-      targetProductId,
-      componentNames: normalized.components.map((c) => c.name),
-    });
-    const plan = reconcile(normalized, current);
-    await updateImportSession(auth.supabase, sessionId, {
-      status: 'proposed',
-      interpretation,
-      proposedMutations: plan.mutations,
+    await setImportSessionTriggerRun(auth.supabase, sessionId, {
+      triggerRunId: runHandleId,
       userId: auth.userId,
     });
   } catch (e) {
-    // Surface the real cause: log the full error for Vercel runtime logs, and
-    // persist a concise reason so the owner sees what actually failed instead
-    // of a generic "Interpretation failed".
-    console.error('[import] interpretation failed for session', sessionId, e);
-    const detail = e instanceof Error ? e.message : String(e);
-    await updateImportSession(auth.supabase, sessionId, {
-      status: 'failed',
-      error: `Interpretation failed: ${detail.slice(0, 400)} — retry; your upload is kept.`,
-      userId: auth.userId,
-    });
+    console.error('[import] recording trigger_run_id failed', sessionId, e);
   }
+  return true;
 }
 
 /** Re-run interpretation from the stored upload (error state → Retry). */
@@ -243,7 +227,22 @@ export async function retryInterpretationAction(
   } catch {
     return { error: 'The stored upload could not be parsed — start a new import.' };
   }
-  await interpretAndPropose(auth, session.id, workbook, session.target_product_id);
+  // ADR-006 — durable-first, like the upload path. The download+parse above
+  // stays inline as pre-validation (an unreadable stored upload errors here,
+  // immediately) and doubles as the fallback input. Flip the session out of
+  // 'failed' BEFORE enqueueing so this action never overwrites a state the
+  // task has already advanced.
+  await updateImportSession(auth.supabase, session.id, {
+    status: 'interpreting',
+    userId: auth.userId,
+  });
+  const enqueued = await enqueueInterpretation(auth, session.id, session.target_product_id);
+  if (!enqueued) {
+    await runImportInterpretation(
+      await inlineRunnerContext(auth, session.id, session.target_product_id),
+      { workbook },
+    );
+  }
   revalidatePath(`/specs/import/${session.id}`);
   redirect(`/specs/import/${session.id}`);
 }

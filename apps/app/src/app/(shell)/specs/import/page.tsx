@@ -4,7 +4,9 @@ import { getSupabaseServer } from '../../../../lib/supabase/server';
 import { UploadForm } from './ImportForms';
 import { ImportStepper } from './stepper';
 
-/** Claude interpretation runs inside the upload action — give it room. */
+/** Claude interpretation runs inside the upload action when the durable
+ *  `interpret-import` task path is unavailable (no `TRIGGER_SECRET_KEY`, or the
+ *  storage upload didn't land) — give the inline fallback room. */
 export const maxDuration = 300;
 
 /**

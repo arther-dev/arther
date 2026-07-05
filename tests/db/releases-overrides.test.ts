@@ -321,6 +321,45 @@ describe('product_component_overrides', () => {
     ).toMatch(/does not belong to the component/);
   });
 
+  it('leaves the global value untouched — byte-identical field + version chain (F5.7 acceptance)', async () => {
+    // The override lives on the product edge only: the component's own
+    // spec_fields row and its append-only version chain must be unaffected.
+    const fieldBefore = await editor`
+      select value::text as value_text, current_version_id
+      from public.spec_fields where id = ${componentFieldId}
+    `;
+    const chainBefore = await editor`
+      select id, diff::text as diff_text, note, changed_by, changed_at
+      from public.field_versions where field_id = ${componentFieldId}
+      order by changed_at, id
+    `;
+
+    await editor`
+      insert into public.product_component_overrides
+        (workspace_id, product_component_id, field_id, value, set_by)
+      values (${ws}, ${edgeId}, ${componentFieldId}, ${editor.json(V(7))}, ${editorId})
+    `;
+
+    const fieldAfter = await editor`
+      select value::text as value_text, current_version_id
+      from public.spec_fields where id = ${componentFieldId}
+    `;
+    const chainAfter = await editor`
+      select id, diff::text as diff_text, note, changed_by, changed_at
+      from public.field_versions where field_id = ${componentFieldId}
+      order by changed_at, id
+    `;
+    expect(fieldAfter[0]).toEqual(fieldBefore[0]);
+    expect(chainAfter.length).toBe(chainBefore.length);
+    expect([...chainAfter]).toEqual([...chainBefore]);
+
+    // No phantom version was minted anywhere by the override write.
+    await editor`
+      delete from public.product_component_overrides
+      where product_component_id = ${edgeId} and field_id = ${componentFieldId}
+    `;
+  });
+
   it('viewers cannot write overrides; strangers cannot read them', async () => {
     await expectDenied(
       () => viewer`

@@ -79,6 +79,9 @@ connectors attached. Closing all three closes milestone **M1**'s infrastructure 
    are no users/real data to protect. **Post-launch action:** before onboarding the first real
    customer / importing real data, enable Point-in-Time Recovery on the prod project
    (Database → Backups). (Supersedes the "Blocked on plan" note in §F0.2 step 4 below.)
+   The step-by-step restore procedure + the F8.4 restore drill live in
+   [`Development/Autonomous/restore-runbook.md`](Development/Autonomous/restore-runbook.md)
+   — daily backups are active today (up-to-24h loss window until PITR lands).
 8. **Launch gate (before external/EU users):** publish/link `/privacy` + `/terms` (routes now
    scaffolded — swap in legal copy), `SENTRY_AUTH_TOKEN` on Vercel Preview, a cookie-consent
    banner (EU decision), and custom domains off `*.vercel.app`.

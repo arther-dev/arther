@@ -75,6 +75,20 @@ export async function middleware(request: NextRequest) {
     redirect.search = '';
     return withSecurityHeaders(NextResponse.redirect(redirect), csp);
   }
+  // F2 defence-in-depth (audit gap #8): email verification's first layer is
+  // config (supabase/config.toml `enable_confirmations = true`); this runtime
+  // check is the second, so the guarantee no longer rests on config alone.
+  // OAuth users arrive with email_confirmed_at already set, so this only bites
+  // an unverified email/password session — which can only exist if
+  // confirmations were ever flipped off. email_confirmed_at rides on the
+  // getUser() response: no extra query. /signup/verify is an AUTH_PATHS
+  // surface, so the redirect cannot loop.
+  if (user && !user.email_confirmed_at && !isAuthSurface) {
+    const redirect = request.nextUrl.clone();
+    redirect.pathname = '/signup/verify';
+    redirect.search = '';
+    return withSecurityHeaders(NextResponse.redirect(redirect), csp);
+  }
   if (user && (path === '/login' || path === '/signup')) {
     const redirect = request.nextUrl.clone();
     redirect.pathname = '/dashboard';

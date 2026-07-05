@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { roleAllows } from '@arther/authz';
 import {
   getActiveWorkspace,
+  listCategories,
   listComponents,
   listDomainOwnership,
   listMembers,
@@ -61,17 +62,21 @@ export default async function DomainOwnershipPage() {
     );
   }
 
-  const [entries, members, products, components] = await Promise.all([
+  const [entries, members, products, components, workspaceCategories] = await Promise.all([
     listDomainOwnership(supabase, workspace.id),
     listMembers(supabase, workspace.id),
     listProducts(supabase, workspace.id),
     listComponents(supabase, workspace.id),
+    listCategories(supabase, workspace.id),
   ]);
-  // Custom categories may exist on fields already — show any configured
-  // category the seeded list doesn't cover so its owner stays editable.
+  // F5.1 — the workspace's spec_categories rows are the base matrix (custom
+  // categories included); the seed constant is only the empty-list fallback.
+  // Categories configured on fields/entries but off the list stay editable.
+  const base =
+    workspaceCategories.length > 0 ? workspaceCategories.map((c) => c.name) : CATEGORIES;
   const categories = [
-    ...CATEGORIES,
-    ...[...new Set(entries.map((e) => e.fieldCategory))].filter((c) => !CATEGORIES.includes(c)),
+    ...base,
+    ...[...new Set(entries.map((e) => e.fieldCategory))].filter((c) => !base.includes(c)),
   ];
   const memberOptions = members.map((m) => ({ userId: m.user_id, label: m.name ?? m.email }));
 

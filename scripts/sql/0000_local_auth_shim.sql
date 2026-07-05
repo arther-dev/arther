@@ -24,9 +24,10 @@ begin
 end
 $$;
 
--- --- auth schema + minimal auth.users -------------------------------------
--- Only the columns the migrations read: handle_new_user() uses id, email,
--- raw_user_meta_data; public.users(id) references auth.users(id).
+-- --- auth schema + minimal auth.users/auth.identities ----------------------
+-- Only the columns the migrations read: handle_new_user()/handle_user_updated()
+-- use id, email, raw_user_meta_data; handle_new_identity() (0035) uses
+-- user_id, provider, provider_id; public.users(id) references auth.users(id).
 create schema if not exists auth;
 
 create table if not exists auth.users (
@@ -34,6 +35,18 @@ create table if not exists auth.users (
   email              text unique,
   raw_user_meta_data jsonb not null default '{}'::jsonb,
   created_at         timestamptz not null default now()
+);
+
+-- Mirrors GoTrue's auth.identities shape (one row per linked provider;
+-- provider_id is the provider-side subject, unique per provider).
+create table if not exists auth.identities (
+  id            uuid primary key default gen_random_uuid(),
+  provider_id   text not null,
+  user_id       uuid not null references auth.users(id) on delete cascade,
+  identity_data jsonb not null default '{}'::jsonb,
+  provider      text not null,
+  created_at    timestamptz not null default now(),
+  unique (provider_id, provider)
 );
 
 -- --- JWT claim readers (Supabase-compatible definitions) -------------------

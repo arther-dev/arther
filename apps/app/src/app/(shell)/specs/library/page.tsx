@@ -5,6 +5,7 @@ import {
   listArchived,
   listArchivedFields,
   listBriefKeyUsage,
+  listCategories,
   listComponents,
   listFieldsForComponents,
   listUnits,
@@ -24,7 +25,7 @@ import { BriefPanel } from '../BriefPanel';
 import { NewComponentForm } from '../ComponentForms';
 import { ArchiveToggle } from '../DetailForms';
 import { FieldDetail } from '../FieldDetail';
-import { CATEGORIES, FieldGrid, SpecsRail } from '../shared';
+import { FieldGrid, SpecsRail } from '../shared';
 
 /**
  * Component Library (F6.2 slice): independent, reusable components — the
@@ -67,11 +68,14 @@ export default async function LibraryPage({
   }
 
   const { field, component, tab, fragment } = await searchParams;
-  const [components, units, archivedComponents] = await Promise.all([
+  const [components, units, archivedComponents, workspaceCategories] = await Promise.all([
     listComponents(supabase, workspace.id),
     listUnits(supabase, workspace.id),
     listArchived(supabase, 'components', workspace.id),
+    listCategories(supabase, workspace.id),
   ]);
+  // F5.1 — the workspace's spec_categories rows feed the add-field forms.
+  const categoryNames = workspaceCategories.map((c) => c.name);
 
   // G0.6: a component's Product Brief opens full-canvas, the same surface as a
   // product's. F8.5 — a malformed ?component= degrades to the library list.
@@ -164,7 +168,7 @@ export default async function LibraryPage({
               components={components}
               detailBase="/specs/library?"
             />
-            <AddFieldForm ownerKind="component" ownerId={component.id} categories={CATEGORIES} />
+            <AddFieldForm ownerKind="component" ownerId={component.id} categories={categoryNames} />
             {archivedFieldsFor(component.id as ComponentId).length > 0 ? (
               <details className="specs-grid__meta">
                 <summary>

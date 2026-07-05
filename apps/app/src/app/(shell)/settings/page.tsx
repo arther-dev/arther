@@ -230,6 +230,16 @@ export default async function SettingsPage() {
 
         {canManage ? (
           <section className="specs-section">
+            <h2 className="specs-section__title">Spec registry</h2>
+            <p className="specs-grid__meta">
+              <Link href="/settings/spec-registry">Spec registry</Link> — the workspace&apos;s
+              field categories and custom units alongside the built-in unit registry.
+            </p>
+          </section>
+        ) : null}
+
+        {canManage ? (
+          <section className="specs-section">
             <h2 className="specs-section__title">Quality standards</h2>
             <p className="specs-grid__meta">
               <Link href="/settings/quality-standards">Quality standards</Link> — the editorial

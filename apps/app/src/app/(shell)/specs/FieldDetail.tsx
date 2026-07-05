@@ -10,6 +10,7 @@ import {
 import {
   formatFieldValue,
   groupReplies,
+  summarizeTableDiff,
   unitSymbolFor,
   type SpecFieldId,
   type UserId,
@@ -71,12 +72,20 @@ export async function FieldDetail({
     (c) => c.parent_comment_id,
   );
 
+  // Table versions show what changed row-by-row (F5.5): the 0036 RPC stores
+  // the app-computed row diff under diff.rows; older versions predate it and
+  // fall back to the plain "Table (R×C)" formatting.
+  const versionBody = (v: (typeof versions)[number]) =>
+    field.type === 'table' && v.diff?.rows
+      ? `${fmt(v.value)} — ${summarizeTableDiff(v.diff.rows)}`
+      : fmt(v.value);
+
   // F6.5: one chronological feed, newest first (versions + root comments).
   const feed = [
     ...versions.map((v) => ({
       kind: 'version' as const,
       at: v.changed_at,
-      body: `${fmt(v.value)}${v.note ? ` — ${v.note}` : ''}`,
+      body: `${versionBody(v)}${v.note ? ` — ${v.note}` : ''}`,
       author: who(v.changed_by),
     })),
     ...roots.map((c) => ({

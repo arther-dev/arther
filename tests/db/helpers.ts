@@ -44,6 +44,25 @@ export async function createAuthUser(admin: Sql, email: string): Promise<string>
   return rows[0]!.id as string;
 }
 
+/**
+ * Insert an auth.identities row mimicking what GoTrue writes when a provider
+ * is linked (signup or OAuth link); the 0035 trigger mirrors it into
+ * public.auth_providers. provider_id is the provider-side subject (Google
+ * `sub`, or the auth.users id for the email provider).
+ */
+export async function createAuthIdentity(
+  admin: Sql,
+  userId: string,
+  provider: string,
+  providerUserId: string,
+): Promise<void> {
+  await admin`
+    insert into auth.identities (user_id, provider, provider_id, identity_data)
+    values (${userId}, ${provider}, ${providerUserId},
+            ${JSON.stringify({ sub: providerUserId })}::jsonb)
+  `;
+}
+
 export function uniqueSlug(prefix: string): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 }

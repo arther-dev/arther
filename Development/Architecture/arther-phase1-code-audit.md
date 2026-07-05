@@ -25,15 +25,15 @@ Method: five parallel audits over the Phase 1 surfaces (packages `config`/`db`/`
 ### Top gaps, ranked (follow-up work)
 
 1. ~~**F6 — unit conversion on display**~~ **RESOLVED 2026-07-02** (`@arther/types/units.ts` + the editors' unit select; was the only outright acceptance failure on a shipped surface).
-2. **F7 — durable job for long imports** (inline AI call in a server action; `maxDuration=300` is the only mitigation).
-3. **F2.2 — `auth_providers` never populated**, and `handle_new_user()` never re-mirrors profile changes.
-4. **F1.6 — the workspace-id lint rule** was deferred and never landed.
-5. **F5.5 — row-level table diffs** don't exist; fix the 0012 comment or ship the diffs.
-6. **F5.1 — no create path for custom units/categories** (schema-only feature). Related: the UI/import validate against a hardcoded `CATEGORIES` constant (`specs/shared.tsx`) instead of the seeded per-workspace `spec_categories` table — custom categories can never surface until a `listCategories` read is threaded through the forms and the import validator.
-7. **F8.4 — restore runbook + PITR verification** (a Phase-1 exit-gate line).
-8. **F2 — email verification is config-only**; a runtime `email_confirmed_at` check would make the guarantee two-layered like everything else.
-9. **F5 acceptance-test gaps** — add the shared-component-flags-both-products probe and the override-untouched-global assertion.
-10. **E2E is frames-only** for the data-bearing Phase-1 surfaces (deferred to DB probes pending a provisioned E2E env).
+2. ~~**F7 — durable job for long imports**~~ **RESOLVED 2026-07-05** — `interpret-import` runs on Trigger.dev over a shared `@arther/jobs/import-runner` (storage-loading task path, inline fallback preserved); `import_sessions.trigger_run_id` is finally written.
+3. ~~**F2.2 — `auth_providers` never populated**~~ **RESOLVED 2026-07-05** — migration 0035: `handle_new_identity()` on auth.identities populates the table (with backfill), and a column-scoped update trigger re-mirrors email/full_name to public.users without clobbering app-side edits.
+4. ~~**F1.6 — the workspace-id lint rule**~~ **RESOLVED 2026-07-05** — `createServiceClient` is import-allowlisted and app code can't build queries on a service client (no-restricted-imports + AST selectors in eslint.config.mjs, proven to fire); pairs with the runtime `scopedServiceQuery` guard.
+5. ~~**F5.5 — row-level table diffs**~~ **RESOLVED 2026-07-05** — migration 0036 adds `p_diff` to the field-value RPC; `tableRowDiff` keys rows by stable id; the history feed renders per-row summaries (pre-0036 versions fall back).
+6. ~~**F5.1 — no create path for custom units/categories**~~ **RESOLVED 2026-07-05** — `/settings/spec-registry` creates custom units + categories; the add-field forms create categories inline; the workspace `spec_categories` table is now the authority for the field forms, the import validator/prompt, and the ownership page (`CATEGORIES` demoted to the seed/fallback list).
+7. **F8.4 — restore runbook + PITR verification** — **runbook RESOLVED 2026-07-05** (`Development/Autonomous/restore-runbook.md`: scratch-project restore procedure + the drill checklist, linked from PROVISIONING §7). PITR enablement + the first live drill remain the owner's deferred post-launch step.
+8. ~~**F2 — email verification is config-only**~~ **RESOLVED 2026-07-05** — middleware now redirects unverified sessions to `/signup/verify` off the `getUser()` response's `email_confirmed_at` (defence-in-depth over `enable_confirmations`).
+9. ~~**F5 acceptance-test gaps**~~ **RESOLVED 2026-07-05** — probes added: a component attached to two products keeps ONE field history (no clones), and a product override leaves the component's global value + version chain byte-identical.
+10. **E2E is frames-only** for the data-bearing Phase-1 surfaces — **BLOCKED ON OWNER**: needs the provisioned staging E2E environment (GO-LIVE checklist); DB probes carry the coverage until then.
 
 ---
 

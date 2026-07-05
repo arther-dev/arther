@@ -6,6 +6,7 @@ import {
   listArchived,
   listArchivedFields,
   listBriefKeyUsage,
+  listCategories,
   listComponents,
   listFieldsForComponents,
   listFieldsForProduct,
@@ -35,7 +36,7 @@ import { ArchiveToggle } from './DetailForms';
 import { FieldDetail } from './FieldDetail';
 import { NewProductForm } from './NewProductForm';
 import { CreateReleaseForm, DeleteReleaseButton } from './ReleaseForms';
-import { CATEGORIES, FieldGrid, SpecsRail } from './shared';
+import { FieldGrid, SpecsRail } from './shared';
 
 export default async function SpecsPage({
   searchParams,
@@ -133,17 +134,29 @@ export default async function SpecsPage({
     );
   }
 
-  const [fields, units, edges, components, overrides, releases, archivedProducts, archivedFields] =
-    await Promise.all([
-      listFieldsForProduct(supabase, selected.id),
-      listUnits(supabase, workspace.id),
-      listProductComponents(supabase, selected.id),
-      listComponents(supabase, workspace.id),
-      listOverridesForProduct(supabase, selected.id),
-      listReleasesForProduct(supabase, selected.id),
-      listArchived(supabase, 'products', workspace.id),
-      listArchivedFields(supabase, { productId: selected.id }),
-    ]);
+  const [
+    fields,
+    units,
+    edges,
+    components,
+    overrides,
+    releases,
+    archivedProducts,
+    archivedFields,
+    workspaceCategories,
+  ] = await Promise.all([
+    listFieldsForProduct(supabase, selected.id),
+    listUnits(supabase, workspace.id),
+    listProductComponents(supabase, selected.id),
+    listComponents(supabase, workspace.id),
+    listOverridesForProduct(supabase, selected.id),
+    listReleasesForProduct(supabase, selected.id),
+    listArchived(supabase, 'products', workspace.id),
+    listArchivedFields(supabase, { productId: selected.id }),
+    listCategories(supabase, workspace.id),
+  ]);
+  // F5.1 — the workspace's spec_categories rows feed the add-field forms.
+  const categoryNames = workspaceCategories.map((c) => c.name);
   const componentFields = await listFieldsForComponents(
     supabase,
     edges.map((e) => e.component_id as ComponentId),
@@ -216,7 +229,7 @@ export default async function SpecsPage({
         overrideContext={{ edgeId: edge.id, overrides }}
         detailBase={detailBase}
       />
-      <AddFieldForm ownerKind="component" ownerId={edge.component_id} categories={CATEGORIES} />
+      <AddFieldForm ownerKind="component" ownerId={edge.component_id} categories={categoryNames} />
       {childrenOf(edge.id).map(renderEdge)}
     </details>
   );
@@ -283,7 +296,7 @@ export default async function SpecsPage({
           ) : (
             <p className="specs-grid__meta">No product-level fields yet.</p>
           )}
-          <AddFieldForm ownerKind="product" ownerId={selected.id} categories={CATEGORIES} />
+          <AddFieldForm ownerKind="product" ownerId={selected.id} categories={categoryNames} />
           {archivedFields.length > 0 ? (
             <details className="specs-grid__meta">
               <summary>{archivedFields.length} archived field{archivedFields.length > 1 ? 's' : ''}</summary>

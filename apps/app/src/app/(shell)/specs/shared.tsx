@@ -5,7 +5,14 @@ import { BoxIcon, GridIcon, LocalRail, TagIcon } from '@arther/ui';
 import { FieldOrderControls } from './DetailForms';
 import { FieldValueEditor, OverrideEditor, type ComponentOption } from './FieldValueEditor';
 
-/** Workspace categories are seeded by 0003; custom categories arrive with Settings. */
+/**
+ * SEED/FALLBACK ONLY — the per-workspace `spec_categories` table is the
+ * authority (0003 seed_workspace_defaults seeds these seven; admins add more).
+ * Read the live list with `listCategories` (@arther/db); this constant exists
+ * only for surfaces that need a non-empty vocabulary before/without a
+ * workspace list. Mirrored (package boundary) by BUILT_IN_CATEGORIES in
+ * packages/jobs/src/import-runner.ts and the 0003 seed itself.
+ */
 export const CATEGORIES = [
   'Electrical',
   'Mechanical',

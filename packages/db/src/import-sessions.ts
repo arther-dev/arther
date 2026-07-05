@@ -130,6 +130,22 @@ export async function updateImportSession(
   if (error) throw new Error(`updateImportSession: ${error.message}`);
 }
 
+/**
+ * ADR-006 — record the Trigger.dev run handle when interpretation goes durable
+ * (`interpret-import` task), for traceability from the session to the run log.
+ */
+export async function setImportSessionTriggerRun(
+  client: SupabaseClient,
+  id: string,
+  input: { triggerRunId: string; userId: UserId },
+): Promise<void> {
+  const { error } = await client
+    .from('import_sessions')
+    .update({ trigger_run_id: input.triggerRunId, updated_by: input.userId })
+    .eq('id', id);
+  if (error) throw new Error(`setImportSessionTriggerRun: ${error.message}`);
+}
+
 /** F7.6 — the 0015 RPC: applies the stored plan atomically, returns the product. */
 export async function commitImportSession(
   client: SupabaseClient,

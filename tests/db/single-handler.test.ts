@@ -25,16 +25,41 @@ afterAll(async () => {
 });
 
 describe('F8.6 single-handler audit', () => {
-  it('mirrors a new auth user through exactly one trigger (handle_new_user)', async () => {
+  // Until 0035 this asserted "exactly one trigger on auth.users". 0035
+  // deliberately added a second, DISJOINT-event mirror (handle_user_updated,
+  // AFTER UPDATE — the audit's F2 gap: handle_new_user is INSERT-only) plus
+  // one on auth.identities (handle_new_identity — F2.2's auth_providers
+  // writer). The probe's spirit is unchanged: it pins the EXACT expected
+  // handler set per table + event, so a second handler double-processing the
+  // same event still fails here.
+  it('mirrors auth.users through exactly one handler per event (insert + update)', async () => {
+    const rows = await admin`
+      select p.proname,
+             (t.tgtype::int & 4) <> 0  as on_insert,
+             (t.tgtype::int & 16) <> 0 as on_update
+      from pg_trigger t
+      join pg_class c on c.oid = t.tgrelid
+      join pg_namespace n on n.oid = c.relnamespace
+      join pg_proc p on p.oid = t.tgfoid
+      where n.nspname = 'auth' and c.relname = 'users' and not t.tgisinternal
+      order by p.proname
+    `;
+    expect(rows).toEqual([
+      { proname: 'handle_new_user', on_insert: true, on_update: false },
+      { proname: 'handle_user_updated', on_insert: false, on_update: true },
+    ]);
+  });
+
+  it('links auth.identities to auth_providers through exactly one trigger (handle_new_identity)', async () => {
     const rows = await admin`
       select p.proname
       from pg_trigger t
       join pg_class c on c.oid = t.tgrelid
       join pg_namespace n on n.oid = c.relnamespace
       join pg_proc p on p.oid = t.tgfoid
-      where n.nspname = 'auth' and c.relname = 'users' and not t.tgisinternal
+      where n.nspname = 'auth' and c.relname = 'identities' and not t.tgisinternal
     `;
-    expect(rows.map((r) => r.proname)).toEqual(['handle_new_user']);
+    expect(rows.map((r) => r.proname)).toEqual(['handle_new_identity']);
   });
 
   it('guards owner-row rules through exactly one trigger on workspace_members', async () => {
