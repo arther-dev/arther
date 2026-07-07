@@ -5,22 +5,13 @@ import {
   listVariants,
   loadBlockVariantScopes,
   loadDocumentTree,
-  resolveSpecFieldsForVariant,
+  resolveVariantBlocks,
 } from '@arther/db';
-import {
-  applyTokenReplacements,
-  blockAnchorLabel,
-  isBlockVisibleForVariant,
-  variantIdSchema,
-  type BlockContent,
-  type DocumentId,
-  type SpecFieldResolution,
-} from '@arther/types';
+import { blockAnchorLabel, isUuid, type BlockContent, type DocumentId, type SpecFieldResolution, variantIdSchema } from '@arther/types';
 import { AppShell, EmptyState } from '@arther/ui';
 import { getSupabaseServer } from '../../../../../lib/supabase/server';
 import { ComparePicker } from './ComparePicker';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface Cell {
   visible: boolean;
@@ -53,7 +44,7 @@ export default async function CompareVariantsPage({
     );
   }
   const workspace = await getActiveWorkspace(supabase);
-  const tree = workspace && UUID_RE.test(id) ? await loadDocumentTree(supabase, id as DocumentId) : null;
+  const tree = workspace && isUuid(id) ? await loadDocumentTree(supabase, id as DocumentId) : null;
   if (!workspace || !tree) {
     return (
       <AppShell>
@@ -106,35 +97,30 @@ export default async function CompareVariantsPage({
     );
   }
 
-  const [resA, resB, scopes] = await Promise.all([
-    resolveSpecFieldsForVariant(supabase, aValid.id, workspace.id),
-    resolveSpecFieldsForVariant(supabase, bValid.id, workspace.id),
-    loadBlockVariantScopes(
-      supabase,
-      tree.blocks.map((bl) => bl.id),
-    ),
+  // THE shared variant pipeline (same computation as the preview and the variant
+  // publish), run per side over one preloaded scope map.
+  const scopes = await loadBlockVariantScopes(
+    supabase,
+    tree.blocks.map((bl) => bl.id),
+  );
+  const blocksIn = tree.blocks.map((bl) => ({ id: bl.id as string, content: bl.content }));
+  const [pipeA, pipeB] = await Promise.all([
+    resolveVariantBlocks(supabase, { variantId: aValid.id, workspaceId: workspace.id, blocks: blocksIn, scopes }),
+    resolveVariantBlocks(supabase, { variantId: bValid.id, workspaceId: workspace.id, blocks: blocksIn, scopes }),
   ]);
-  const compsA = new Set(resA?.componentIds ?? []);
-  const compsB = new Set(resB?.componentIds ?? []);
 
-  const cellFor = (
-    blockContent: BlockContent,
-    blockId: string,
-    res: typeof resA,
-    comps: Set<string>,
-    variantId: string,
-  ): Cell => {
-    const visible = isBlockVisibleForVariant(scopes.get(blockId), { variantId, componentIds: comps });
+  const cellFor = (pipe: typeof pipeA, index: number): Cell => {
+    const entry = pipe?.blocks[index];
     return {
-      visible,
-      content: visible && res ? applyTokenReplacements(blockContent, res.replacements) : null,
-      resolution: res?.resolution ?? {},
+      visible: entry?.visible ?? false,
+      content: entry?.content ?? null,
+      resolution: pipe?.resolved.resolution ?? {},
     };
   };
 
-  const rows = tree.blocks.map((bl) => {
-    const cellA = cellFor(bl.content, bl.id, resA, compsA, aValid.id);
-    const cellB = cellFor(bl.content, bl.id, resB, compsB, bValid.id);
+  const rows = tree.blocks.map((bl, index) => {
+    const cellA = cellFor(pipeA, index);
+    const cellB = cellFor(pipeB, index);
     const differ =
       cellA.visible !== cellB.visible ||
       (cellA.visible &&

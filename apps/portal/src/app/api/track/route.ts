@@ -1,8 +1,37 @@
+import { unstable_cache } from 'next/cache';
 import { NextResponse } from 'next/server';
 import { recordPortalEvent, resolvePortalDocumentRef } from '@arther/db';
 import { rateLimit } from '@arther/rate-limit';
+import { portalTag } from '../../../lib/portal-cache';
 import { getPortalDb } from '../../../lib/portal-db';
 import { ensureVisitorId } from '../../../lib/portal-visitor';
+import { isUuid } from '@arther/types';
+
+/**
+ * The URL-coordinates → publication-ref resolution is identical for every viewer
+ * of the same page, so it's cached with the same workspace tag the page reads
+ * use (busted on publish via /api/revalidate). Repeat views then cost only the
+ * event insert instead of 4 lookups each.
+ */
+function resolveRefCached(
+  input: Parameters<typeof resolvePortalDocumentRef>[1],
+): ReturnType<typeof resolvePortalDocumentRef> {
+  return unstable_cache(
+    async () => {
+      const db = getPortalDb();
+      return db ? resolvePortalDocumentRef(db, input) : null;
+    },
+    [
+      'portal-track-ref',
+      input.workspaceSlug,
+      input.productId,
+      input.documentSlug,
+      input.variantSlug ?? 'base',
+      input.version ?? 'latest',
+    ],
+    { revalidate: 600, tags: [portalTag(input.workspaceSlug)] },
+  )();
+}
 
 /**
  * C9.6 — the portal analytics beacon. The published document page is CDN-cached
@@ -17,7 +46,6 @@ import { ensureVisitorId } from '../../../lib/portal-visitor';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const noContent = () => new NextResponse(null, { status: 204 });
 
 export async function POST(request: Request): Promise<Response> {
@@ -51,9 +79,9 @@ export async function POST(request: Request): Promise<Response> {
     if (typeof workspace !== 'string' || typeof document !== 'string' || typeof product !== 'string') {
       return noContent();
     }
-    if (!UUID_RE.test(product)) return noContent();
+    if (!isUuid(product)) return noContent();
 
-    const ref = await resolvePortalDocumentRef(db, {
+    const ref = await resolveRefCached({
       workspaceSlug: workspace,
       productId: product,
       documentSlug: document,

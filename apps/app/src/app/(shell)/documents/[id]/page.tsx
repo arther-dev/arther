@@ -9,7 +9,6 @@ import {
   listApprovalRecords,
   listApprovalRoles,
   listChartFlagsForDocument,
-  loadBlockVariantScopes,
   loadDocumentVariantStaleness,
   listCommentThreads,
   listDocumentMagicLinks,
@@ -22,14 +21,12 @@ import {
   listVariants,
   loadDocumentTree,
   resolveSpecFields,
-  resolveSpecFieldsForVariant,
+  resolveVariantBlocks,
 } from '@arther/db';
 import {
-  applyTokenReplacements,
   blockAnchorLabel,
   canManageDocumentLifecycle,
   evaluateQualityStandards,
-  isBlockVisibleForVariant,
   isUuid,
   mergeQualityConstraints,
   parseDocumentAccess,
@@ -318,9 +315,18 @@ export default async function DocumentPage({
     variantParam && variantIdSchema.safeParse(variantParam).success
       ? variants.find((v) => v.id === variantParam)?.id
       : undefined;
-  const variantPreview = selectedVariantId
-    ? await resolveSpecFieldsForVariant(supabase, selectedVariantId, workspace.id)
+  // R.7 (resolution) + V.4 (visibility): the preview runs THE shared variant
+  // pipeline (`resolveVariantBlocks` — the same computation publishVariantAction
+  // freezes and the compare view renders): hide blocks scoped out of the variant
+  // and rewrite the rest's inline tokens to the variant's values.
+  const variantPipeline = selectedVariantId
+    ? await resolveVariantBlocks(supabase, {
+        variantId: selectedVariantId,
+        workspaceId: workspace.id,
+        blocks: tree.blocks.map((b) => ({ id: b.id as string, content: b.content })),
+      })
     : null;
+  const variantPreview = variantPipeline?.resolved ?? null;
 
   // G4 live data blocks — current field values for spec_table + chart (variant-
   // aware when previewing). Inline tokens carry a baked display value, so under a
@@ -333,26 +339,10 @@ export default async function DocumentPage({
     : hasLiveBlocks
       ? await resolveSpecFields(supabase, tree.document.product_id, workspace.id)
       : undefined;
-  // R.7 (resolution) + V.4 (visibility): under a variant preview, hide blocks whose
-  // variant scope excludes this variant (a DERIVED block whose gating component was
-  // removed, or a MANUAL block not listed for it) and rewrite the rest's tokens.
-  let renderBlocks = tree.blocks.map((b) => b.content);
-  let hiddenForVariant = 0;
-  if (variantPreview) {
-    const scopes = await loadBlockVariantScopes(
-      supabase,
-      tree.blocks.map((b) => b.id),
-    );
-    const componentIds = new Set(variantPreview.componentIds);
-    const visible = tree.blocks.filter((b) =>
-      isBlockVisibleForVariant(scopes.get(b.id), {
-        variantId: variantPreview.variant.id,
-        componentIds,
-      }),
-    );
-    hiddenForVariant = tree.blocks.length - visible.length;
-    renderBlocks = visible.map((b) => applyTokenReplacements(b.content, variantPreview.replacements));
-  }
+  const renderBlocks = variantPipeline
+    ? variantPipeline.visibleContent
+    : tree.blocks.map((b) => b.content);
+  const hiddenForVariant = variantPipeline?.hiddenCount ?? 0;
 
   return (
     <AppShell>
@@ -492,6 +482,21 @@ export default async function DocumentPage({
         ) : null}
         {consumption ? (
           <DocumentAnalytics consumption={consumption} gated={accessMode !== 'public'} />
+        ) : null}
+        {/* C0.4 — the submitter's brief + due date, shown to the reviewers the
+            submission addressed (it was previously captured but never displayed). */}
+        {state === 'review' && (tree.revision.review_brief || tree.revision.review_due_date) ? (
+          <p className="specs-grid__meta" data-testid="review-brief">
+            {tree.revision.review_brief ? (
+              <>
+                Review brief: “{tree.revision.review_brief}”
+                {tree.revision.review_due_date ? ' — ' : ''}
+              </>
+            ) : null}
+            {tree.revision.review_due_date
+              ? `due ${new Date(tree.revision.review_due_date).toLocaleDateString()}`
+              : null}
+          </p>
         ) : null}
         {state === 'review' ? (
           panelRoles.length > 0 ? (

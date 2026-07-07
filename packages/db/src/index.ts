@@ -4,6 +4,7 @@ export { runReviewReminders } from './review-reminders';
 export {
   dispatchNotification,
   getNotificationFeed,
+  getUserDisplayName,
   listNotificationPreferences,
   markAllNotificationsRead,
   markNotificationRead,
@@ -25,7 +26,6 @@ export {
   orphanStaleTextAnchors,
   reopenCommentThread,
   resolveCommentThread,
-  type CommentThreadMeta,
   type CommentThreadView,
   type CommentView,
 } from './comments';
@@ -294,10 +294,13 @@ export {
   removeVariantDelta,
   renameVariant,
   resolveSpecFieldsForVariant,
+  resolveVariantBlocks,
   setVariantDefault,
   type DocumentVariantStaleness,
   type ProductVariantRow,
+  type ResolvedVariantBlock,
   type ResolvedVariantSpec,
+  type VariantBlockResolution,
   type VariantDeltaRow,
   type VariantSpecResolution,
 } from './variants';
@@ -316,6 +319,7 @@ export {
   getWorkspaceReviewCycleTimes,
   getZeroResultSearches,
   recordAnalyticsEvent,
+  recordDocumentStateChange,
   recordPortalEvent,
   type AnalyticsEvent,
   type AnalyticsEventType,

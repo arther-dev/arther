@@ -1,14 +1,10 @@
 import { NextResponse } from 'next/server';
 import { logMagicLinkAccess, validateMagicLink } from '@arther/db';
-import {
-  hashIp,
-  hashMagicToken,
-  PORTAL_SESSION_TTL_SECONDS,
-  signPortalSession,
-} from '@arther/config/magic-link';
+import { hashIp, hashMagicToken, PORTAL_ACCESS_COOKIE, PORTAL_SESSION_TTL_SECONDS, signPortalSession } from '@arther/config/magic-link';
 import type { DocumentId } from '@arther/types';
 import { rateLimit } from '@arther/rate-limit';
 import { getPortalDb } from '../../../lib/portal-db';
+import { isUuid } from '@arther/types';
 
 /**
  * C7.2 — the magic-link exchange. An access link (`?w=&d=&t=`) lands here; the
@@ -21,8 +17,6 @@ import { getPortalDb } from '../../../lib/portal-db';
  * visitor is anonymous), gated entirely by the token check here.
  */
 
-const ACCESS_COOKIE = 'arther_portal_access';
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
@@ -37,7 +31,7 @@ export async function GET(request: Request): Promise<Response> {
 
   const secret = process.env.PORTAL_SESSION_SECRET;
   if (!secret) return gate('disabled');
-  if (!UUID_RE.test(d) || !t) return gate('invalid');
+  if (!isUuid(d) || !t) return gate('invalid');
 
   const db = getPortalDb();
   if (!db) return gate('disabled');
@@ -72,7 +66,7 @@ export async function GET(request: Request): Promise<Response> {
   const response = NextResponse.redirect(
     new URL(`/${encodeURIComponent(w)}/access?d=${encodeURIComponent(d)}`, url.origin),
   );
-  response.cookies.set(ACCESS_COOKIE, session, {
+  response.cookies.set(PORTAL_ACCESS_COOKIE, session, {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'lax',

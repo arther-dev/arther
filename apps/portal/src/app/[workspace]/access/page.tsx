@@ -1,9 +1,11 @@
 import { cookies } from 'next/headers';
 import { BlockRenderer } from '@arther/block-renderer';
 import { getGatedPortalDocument } from '@arther/db';
-import { verifyPortalSession } from '@arther/config/magic-link';
+import { PORTAL_ACCESS_COOKIE, verifyPortalSession } from '@arther/config/magic-link';
 import type { DocumentId } from '@arther/types';
+import { PortalMessage } from '../../../components/PortalMessage';
 import { getPortalDb } from '../../../lib/portal-db';
+import { isUuid } from '@arther/types';
 
 /**
  * C7.2 — the gated document view. Reads the HMAC session cookie minted by
@@ -18,17 +20,6 @@ export const dynamic = 'force-dynamic';
 // C9.3 — gated, per-visitor content: never index it.
 export const metadata = { robots: { index: false, follow: false } };
 
-const ACCESS_COOKIE = 'arther_portal_access';
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function Gate({ title, body }: { title: string; body: string }) {
-  return (
-    <main id="main-content" tabIndex={-1} className="portal-shell">
-      <h1 className="portal-title">{title}</h1>
-      <p className="portal-empty">{body}</p>
-    </main>
-  );
-}
 
 export default async function GatedAccessPage({
   searchParams,
@@ -39,13 +30,13 @@ export default async function GatedAccessPage({
   const { d = '', denied } = await searchParams;
   const secret = process.env.PORTAL_SESSION_SECRET;
 
-  if (!UUID_RE.test(d)) {
-    return <Gate title="Access required" body="This link is invalid or incomplete." />;
+  if (!isUuid(d)) {
+    return <PortalMessage title="Access required" body="This link is invalid or incomplete." />;
   }
 
   const cookieStore = await cookies();
   const session = secret
-    ? verifyPortalSession(cookieStore.get(ACCESS_COOKIE)?.value, secret)
+    ? verifyPortalSession(cookieStore.get(PORTAL_ACCESS_COOKIE)?.value, secret)
     : null;
 
   if (!session || session.d !== d) {
@@ -57,13 +48,13 @@ export default async function GatedAccessPage({
           : denied === 'disabled'
             ? 'Gated access isn’t available on this portal yet.'
             : 'Open your access link to view this document. Sessions last 24 hours.';
-    return <Gate title="Access required" body={body} />;
+    return <PortalMessage title="Access required" body={body} />;
   }
 
   const db = getPortalDb();
   const doc = db ? await getGatedPortalDocument(db, d as DocumentId) : null;
   if (!doc) {
-    return <Gate title="Not found" body="This document isn’t published, or the link is wrong." />;
+    return <PortalMessage title="Not found" body="This document isn’t published, or the link is wrong." />;
   }
 
   return (

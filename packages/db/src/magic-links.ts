@@ -215,13 +215,14 @@ export async function listDocumentMagicLinks(
 
   const counts = new Map<string, number>();
   if (links.length > 0) {
-    const { data: logs, error: logErr } = await client
-      .from('magic_link_access_logs')
-      .select('magic_link_id')
-      .eq('document_id', documentId);
+    // 0037 — aggregate in the database; the access log is append-only and grows
+    // with every exchange, so transferring it row-by-row scales with history.
+    const { data: logs, error: logErr } = await client.rpc('magic_link_access_counts', {
+      p_document_id: documentId,
+    });
     if (logErr) throw new Error(`listDocumentMagicLinks.logs: ${logErr.message}`);
-    for (const row of (logs ?? []) as Array<{ magic_link_id: string | null }>) {
-      if (row.magic_link_id) counts.set(row.magic_link_id, (counts.get(row.magic_link_id) ?? 0) + 1);
+    for (const row of (logs ?? []) as Array<{ magic_link_id: string; access_count: number }>) {
+      counts.set(row.magic_link_id, Number(row.access_count));
     }
   }
 

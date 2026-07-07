@@ -247,6 +247,16 @@ export async function markAllNotificationsRead(client: SupabaseClient): Promise<
   if (error) throw new Error(`markAllNotificationsRead: ${error.message}`);
 }
 
+/**
+ * The actor's display name for notification payloads — the shared
+ * `name ?? email ?? 'Someone'` lookup every dispatcher was hand-rolling.
+ */
+export async function getUserDisplayName(client: SupabaseClient, userId: string): Promise<string> {
+  const { data } = await client.from('users').select('name, email').eq('id', userId).maybeSingle();
+  const row = data as { name: string | null; email: string | null } | null;
+  return row?.name ?? row?.email ?? 'Someone';
+}
+
 /** Resolve workspace-member ids → distinct user ids (notification recipients). */
 export async function membershipUserIds(
   client: SupabaseClient,

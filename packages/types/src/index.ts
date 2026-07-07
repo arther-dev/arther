@@ -21,6 +21,7 @@ export * from './document-lifecycle';
 export * from './notification';
 export * from './review-reminder';
 export * from './approval';
+export * from './portal-url';
 export * from './publish-preflight';
 export * from './generation-run';
 export * from './generation-preflight';

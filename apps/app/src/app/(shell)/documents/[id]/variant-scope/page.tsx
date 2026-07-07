@@ -7,12 +7,11 @@ import {
   loadDocumentTree,
 } from '@arther/db';
 import { roleAllows } from '@arther/authz';
-import { blockAnchorLabel, type DocumentId } from '@arther/types';
+import { blockAnchorLabel, isUuid, type DocumentId } from '@arther/types';
 import { AppShell, EmptyState } from '@arther/ui';
 import { getSupabaseServer } from '../../../../../lib/supabase/server';
 import { VariantScopeManager, type ScopeBlock } from './VariantScopeManager';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * V.4 — manage each block's variant scope for a document (§3.4). Editors choose
@@ -30,7 +29,7 @@ export default async function VariantScopePage({ params }: { params: Promise<{ i
     );
   }
   const workspace = await getActiveWorkspace(supabase);
-  const tree = workspace && UUID_RE.test(id) ? await loadDocumentTree(supabase, id as DocumentId) : null;
+  const tree = workspace && isUuid(id) ? await loadDocumentTree(supabase, id as DocumentId) : null;
   if (!workspace || !tree) {
     return (
       <AppShell>

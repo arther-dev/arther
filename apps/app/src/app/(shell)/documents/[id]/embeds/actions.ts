@@ -8,17 +8,11 @@ import {
   getActiveWorkspace,
   getDocument,
   getLibraryItem,
+  getUserDisplayName,
   keepOverrideForEmbed,
   overrideSnippetEmbed,
 } from '@arther/db';
-import {
-  blockContentSchema,
-  canManageDocumentLifecycle,
-  type DocumentId,
-  type LibraryItemId,
-  type UserId,
-  type WorkspaceId,
-} from '@arther/types';
+import { blockContentSchema, canManageDocumentLifecycle, isUuid, type DocumentId, type LibraryItemId, type UserId, type WorkspaceId } from '@arther/types';
 import { getSupabaseServer } from '../../../../../lib/supabase/server';
 
 export interface EmbedActionResult {
@@ -26,7 +20,6 @@ export interface EmbedActionResult {
   error?: string;
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const overrideBlocksSchema = blockContentSchema.array().min(1).max(200);
 
 /**
@@ -36,7 +29,7 @@ const overrideBlocksSchema = blockContentSchema.array().min(1).max(200);
  * (owner or workspace admin), not just the editor seat.
  */
 async function authorizeEmbedOwner(blockId: string) {
-  if (!UUID_RE.test(blockId)) return { error: 'Invalid embed.' as const };
+  if (!isUuid(blockId)) return { error: 'Invalid embed.' as const };
   const supabase = await getSupabaseServer();
   if (!supabase) return { error: 'Not configured in this environment yet.' as const };
   const {
@@ -153,11 +146,6 @@ async function notifyOverrideCreated(auth: {
     const service = createServiceClient();
     const item = await getLibraryItem(service, auth.libraryItemId);
     if (!item?.ownerId || item.ownerId === auth.userId) return;
-    const { data: actor } = await service
-      .from('users')
-      .select('name, email')
-      .eq('id', auth.userId)
-      .maybeSingle();
     await dispatchNotification(service, {
       workspaceId: auth.workspaceId,
       recipientIds: [item.ownerId],
@@ -167,8 +155,7 @@ async function notifyOverrideCreated(auth: {
         documentTitle: auth.document.title,
         libraryItemId: auth.libraryItemId,
         snippetName: item.name,
-        actorName:
-          (actor?.name as string | null) ?? (actor?.email as string | undefined) ?? 'Someone',
+        actorName: await getUserDisplayName(service, auth.userId),
       },
     });
   } catch {

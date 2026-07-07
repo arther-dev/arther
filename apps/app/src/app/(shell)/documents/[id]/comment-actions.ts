@@ -1,35 +1,22 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { createCanDo } from '@arther/authz';
 import {
   addCommentReply,
   createCommentThread,
   createServiceClient,
   dispatchNotification,
-  getActiveWorkspace,
   getCommentThreadMeta,
-  getDocument,
+  getUserDisplayName,
   listThreadParticipantIds,
-  membershipLookupFor,
   reopenCommentThread,
   resolveCommentThread,
   workspaceMemberUserIds,
 } from '@arther/db';
-import {
-  canManageDocumentLifecycle,
-  canResolveThread,
-  commentBodySchema,
-  extractMentionUserIds,
-  findTextAnchor,
-  type DocumentId,
-  type DocumentRevisionId,
-  type TextAnchor,
-  type UserId,
-} from '@arther/types';
+import { canManageDocumentLifecycle, canResolveThread, commentBodySchema, extractMentionUserIds, findTextAnchor, isUuid, type DocumentRevisionId, type TextAnchor } from '@arther/types';
+import { authorizeDocumentAction } from '../../../../lib/authorize';
 
 const PROSE_BLOCK_TYPES = new Set(['paragraph', 'heading']);
-import { getSupabaseServer } from '../../../../lib/supabase/server';
 
 /**
  * C2 — comment actions. Posting/replying is a spec'd member right
@@ -39,26 +26,20 @@ import { getSupabaseServer } from '../../../../lib/supabase/server';
  * approver context in a follow-up; for now owner/admin + the author may resolve.
  */
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export interface CommentActionResult {
   ok: boolean;
   error?: string;
 }
 
 async function ctx(documentId: string) {
-  if (!UUID_RE.test(documentId)) return { error: 'Invalid document.' as const };
-  const supabase = await getSupabaseServer();
-  if (!supabase) return { error: 'Not configured in this environment yet.' as const };
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { error: 'Not signed in.' as const };
-  const workspace = await getActiveWorkspace(supabase);
-  if (!workspace) return { error: 'No workspace yet.' as const };
-  const document = await getDocument(supabase, documentId as DocumentId);
-  if (!document || !document.current_revision_id) return { error: 'Document not found.' as const };
-  return { supabase, user, workspace, document };
+  const auth = await authorizeDocumentAction(
+    documentId,
+    'comment.write',
+    'You don’t have access to comment.',
+  );
+  if ('error' in auth) return auth;
+  if (!auth.document.current_revision_id) return { error: 'Document not found.' as const };
+  return auth;
 }
 
 function revalidate(documentId: string) {
@@ -88,23 +69,18 @@ async function dispatchCommentNotifications(
     const service = createServiceClient();
     const mentioned = new Set<string>(
       (await workspaceMemberUserIds(service, c.workspace.id, extractMentionUserIds(input.body))).filter(
-        (id) => id !== c.user.id,
+        (id) => id !== c.userId,
       ),
     );
     const structural = [...new Set(input.structuralRecipients)].filter(
-      (id) => id !== c.user.id && !mentioned.has(id),
+      (id) => id !== c.userId && !mentioned.has(id),
     );
     if (mentioned.size === 0 && structural.length === 0) return;
 
-    const { data: author } = await c.supabase
-      .from('users')
-      .select('name, email')
-      .eq('id', c.user.id)
-      .maybeSingle();
     const payload = {
       documentId: c.document.id,
       documentTitle: c.document.title,
-      actorName: (author?.name as string | null) ?? (author?.email as string | undefined) ?? 'Someone',
+      actorName: await getUserDisplayName(c.supabase, c.userId),
       threadId: input.threadId,
     };
 
@@ -140,14 +116,9 @@ export async function addCommentAction(
 ): Promise<CommentActionResult> {
   const c = await ctx(documentId);
   if ('error' in c) return { ok: false, error: c.error };
-  if (!UUID_RE.test(input.blockId)) return { ok: false, error: 'Pick a block to comment on.' };
+  if (!isUuid(input.blockId)) return { ok: false, error: 'Pick a block to comment on.' };
   const parsed = commentBodySchema.safeParse(input.body);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? 'Write a comment.' };
-
-  const canDo = createCanDo(membershipLookupFor(c.supabase));
-  if (!(await canDo({ id: c.user.id as UserId }, 'comment.write', { workspaceId: c.workspace.id }))) {
-    return { ok: false, error: 'You don’t have access to comment.' };
-  }
 
   // C2.1 — resolve a text-range anchor from the phrase against the block's text.
   let anchorType: 'block' | 'text_range' = 'block';
@@ -176,7 +147,7 @@ export async function addCommentAction(
       blockId: input.blockId,
       anchorType,
       textAnchor,
-      authorId: c.user.id as UserId,
+      authorId: c.userId,
       body: parsed.data,
     });
     await dispatchCommentNotifications(c, {
@@ -199,20 +170,15 @@ export async function replyToThreadAction(
 ): Promise<CommentActionResult> {
   const c = await ctx(documentId);
   if ('error' in c) return { ok: false, error: c.error };
-  if (!UUID_RE.test(input.threadId)) return { ok: false, error: 'Unknown thread.' };
+  if (!isUuid(input.threadId)) return { ok: false, error: 'Unknown thread.' };
   const parsed = commentBodySchema.safeParse(input.body);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? 'Write a reply.' };
-
-  const canDo = createCanDo(membershipLookupFor(c.supabase));
-  if (!(await canDo({ id: c.user.id as UserId }, 'comment.write', { workspaceId: c.workspace.id }))) {
-    return { ok: false, error: 'You don’t have access to comment.' };
-  }
 
   try {
     await addCommentReply(c.supabase, {
       workspaceId: c.workspace.id,
       threadId: input.threadId,
-      authorId: c.user.id as UserId,
+      authorId: c.userId,
       body: parsed.data,
     });
     await dispatchCommentNotifications(c, {
@@ -251,19 +217,19 @@ async function setThreadResolved(
 ): Promise<CommentActionResult> {
   const c = await ctx(documentId);
   if ('error' in c) return { ok: false, error: c.error };
-  if (!UUID_RE.test(threadId)) return { ok: false, error: 'Unknown thread.' };
+  if (!isUuid(threadId)) return { ok: false, error: 'Unknown thread.' };
 
   const meta = await getCommentThreadMeta(c.supabase, threadId);
   if (!meta) return { ok: false, error: 'Thread not found.' };
 
   const isOwner = canManageDocumentLifecycle({
     documentOwnerId: c.document.owner_id,
-    userId: c.user.id,
+    userId: c.userId,
     role: c.workspace.role,
   });
   if (
     !canResolveThread({
-      userId: c.user.id,
+      userId: c.userId,
       threadCreatedBy: meta.createdBy,
       isOwner,
       isApprover: false,
@@ -276,7 +242,7 @@ async function setThreadResolved(
   }
 
   try {
-    if (resolved) await resolveCommentThread(c.supabase, { threadId, userId: c.user.id as UserId });
+    if (resolved) await resolveCommentThread(c.supabase, { threadId, userId: c.userId });
     else await reopenCommentThread(c.supabase, threadId);
     revalidate(documentId);
     return { ok: true };

@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { getPortalWorkspace, recordPortalEvent, searchPortalDocuments } from '@arther/db';
+import { PortalSearchForm } from '../../../components/PortalSearchForm';
 import { getPortalDb } from '../../../lib/portal-db';
+import { documentPath } from '../../../lib/portal-url';
 import { readVisitorId } from '../../../lib/portal-visitor';
 
 // C9.3 — search results are query-dependent; keep them out of the index.
@@ -49,19 +51,7 @@ export default async function PortalSearch({
         <h1 className="portal-title">Search</h1>
       </header>
 
-      <form className="portal-search" action={`/${workspaceSlug}/search`} method="get">
-        <input
-          className="portal-search__input"
-          type="search"
-          name="q"
-          defaultValue={query}
-          placeholder="Search published documentation"
-          aria-label="Search published documentation"
-        />
-        <button className="portal-search__button" type="submit">
-          Search
-        </button>
-      </form>
+      <PortalSearchForm workspaceSlug={workspaceSlug} defaultValue={query} />
 
       {!db ? (
         <p className="portal-empty">Search is available once the workspace is provisioned.</p>
@@ -75,7 +65,7 @@ export default async function PortalSearch({
         <ul className="portal-doc-list">
           {hits.map((h) => (
             <li key={h.documentId}>
-              <Link href={`/${workspaceSlug}/${h.productId}/${h.documentSlug}`}>
+              <Link href={documentPath(workspaceSlug, h.productId, h.documentSlug)}>
                 <span>
                   <strong>{h.title}</strong>
                   <br />
