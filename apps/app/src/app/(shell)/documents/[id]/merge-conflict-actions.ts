@@ -10,8 +10,8 @@ import {
 } from '@arther/db';
 import type { DocumentId, UserId } from '@arther/types';
 import { getSupabaseServer } from '../../../../lib/supabase/server';
+import { isUuid } from '@arther/types';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface ConflictActionResult {
   ok: boolean;
@@ -26,7 +26,7 @@ export interface ConflictActionResult {
  * a member), so a non-member never gets past it.
  */
 async function authorize(documentId: string) {
-  if (!UUID_RE.test(documentId)) return { error: 'Invalid document.' as const };
+  if (!isUuid(documentId)) return { error: 'Invalid document.' as const };
   const supabase = await getSupabaseServer();
   if (!supabase) return { error: 'Not configured in this environment yet.' as const };
   const {
@@ -55,7 +55,7 @@ export async function resolveConflictKeepBothAction(
   documentId: string,
   conflictId: string,
 ): Promise<ConflictActionResult> {
-  if (!UUID_RE.test(conflictId)) return { ok: false, error: 'Invalid conflict.' };
+  if (!isUuid(conflictId)) return { ok: false, error: 'Invalid conflict.' };
   const auth = await authorize(documentId);
   if ('error' in auth) return { ok: false, error: auth.error };
 

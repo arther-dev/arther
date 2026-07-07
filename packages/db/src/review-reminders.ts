@@ -10,6 +10,7 @@ import { listApprovalRoles } from './approval-roles';
 import { listApprovalRecords } from './approvals';
 import { listMembers } from './workspace';
 import { dispatchNotification, membershipUserIds } from './notifications';
+import { embedOne } from './postgrest';
 
 /**
  * C3.6 — the review due-date reminder job (collab spec §9.2). Run daily (Vercel
@@ -20,10 +21,6 @@ import { dispatchNotification, membershipUserIds } from './notifications';
  * the unified system (so it honors each recipient's prefs + emails immediately).
  * Service-role (cron has no user JWT). Returns counts for the run.
  */
-function one<T>(v: T | T[] | null | undefined): T {
-  return Array.isArray(v) ? (v[0] as T) : (v as T);
-}
-
 export async function runReviewReminders(
   service: SupabaseClient,
   now: Date,
@@ -46,17 +43,25 @@ export async function runReviewReminders(
   const rows = (revs ?? []) as Array<Record<string, unknown>>;
 
   let dispatched = 0;
+  // One member-list fetch per workspace, not per due revision.
+  const membersByWorkspace = new Map<string, ReturnType<typeof listMembers>>();
   for (const rev of rows) {
-    const doc = one(rev.documents) as {
+    const doc = embedOne(rev.documents) as unknown as {
       owner_id: string | null;
       title: string;
       document_type_id: string;
       workspace_id: string;
     };
+    if (!membersByWorkspace.has(doc.workspace_id)) {
+      membersByWorkspace.set(
+        doc.workspace_id,
+        listMembers(service, doc.workspace_id as WorkspaceId),
+      );
+    }
     const [roles, records, members] = await Promise.all([
       listApprovalRoles(service, doc.document_type_id as DocumentTypeId),
       listApprovalRecords(service, rev.id as DocumentRevisionId),
-      listMembers(service, doc.workspace_id as WorkspaceId),
+      membersByWorkspace.get(doc.workspace_id)!,
     ]);
 
     const summary = summarizeReview({

@@ -1,6 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  applyTokenReplacements,
   formatFieldValue,
+  isBlockVisibleForVariant,
   isVariantAffectedByFieldChange,
   resolveVariantSpec,
   slugifyVariantName,
@@ -12,6 +14,7 @@ import {
   type ResolvedSpecEntry,
   type SpecFieldResolution,
   type SpecTokenReplacement,
+  type BlockContent,
   type UserId,
   type VariantDeltaForResolution,
   type VariantDeltaId,
@@ -20,6 +23,7 @@ import {
   type VariantResolutionWarning,
   type WorkspaceId,
 } from '@arther/types';
+import { loadBlockVariantScopes, type BlockVariantScopeRow } from './block-variant-scopes';
 import { loadGenerationFields } from './generation-context';
 import { listUnits } from './spec';
 import { listStaleReferencesForDocument } from './staleness';
@@ -464,5 +468,69 @@ export async function loadDocumentVariantStaleness(
     staleFields: [...new Set(stale.map((s) => s.fieldName))],
     affectedVariants,
     affectedVariantIds: new Set(affectedVariants.map((v) => v.id as string)),
+  };
+}
+
+/** One source block resolved for a variant: its visibility + rewritten content. */
+export interface ResolvedVariantBlock<TBlock> {
+  block: TBlock;
+  visible: boolean;
+  /** Token-rewritten content when visible; null when the block is scoped out. */
+  content: BlockContent | null;
+}
+
+export interface VariantBlockResolution<TBlock> {
+  resolved: VariantSpecResolution;
+  blocks: ResolvedVariantBlock<TBlock>[];
+  /** The visible source blocks, in order (for preflight / reference wiring). */
+  visibleBlocks: TBlock[];
+  /** The visible blocks' token-rewritten content, in order (the render/freeze tree). */
+  visibleContent: BlockContent[];
+  hiddenCount: number;
+}
+
+/**
+ * V.4 + R.7 — THE variant resolution pipeline: resolve the variant's spec, drop
+ * blocks its scope excludes, and rewrite the survivors' inline tokens to the
+ * variant's values. The in-app "preview as variant", the variant compare view,
+ * and `publishVariantAction`'s freeze are all this one computation — the preview
+ * is the promise of what the publish freezes, so they must never drift.
+ * Returns null when the variant doesn't exist. Pass `scopes` when the caller
+ * already loaded them (the compare page shares one scope map across two variants).
+ */
+export async function resolveVariantBlocks<TBlock extends { id: string; content: BlockContent }>(
+  client: SupabaseClient,
+  input: {
+    variantId: VariantId;
+    workspaceId: WorkspaceId;
+    blocks: readonly TBlock[];
+    scopes?: Map<string, BlockVariantScopeRow>;
+  },
+): Promise<VariantBlockResolution<TBlock> | null> {
+  const [resolved, scopes] = await Promise.all([
+    resolveSpecFieldsForVariant(client, input.variantId, input.workspaceId),
+    input.scopes ?? loadBlockVariantScopes(client, input.blocks.map((b) => b.id)),
+  ]);
+  if (!resolved) return null;
+
+  const componentIds = new Set(resolved.componentIds);
+  const blocks: ResolvedVariantBlock<TBlock>[] = input.blocks.map((block) => {
+    const visible = isBlockVisibleForVariant(scopes.get(block.id), {
+      variantId: resolved.variant.id,
+      componentIds,
+    });
+    return {
+      block,
+      visible,
+      content: visible ? applyTokenReplacements(block.content, resolved.replacements) : null,
+    };
+  });
+  const visible = blocks.filter((b) => b.visible);
+  return {
+    resolved,
+    blocks,
+    visibleBlocks: visible.map((b) => b.block),
+    visibleContent: visible.map((b) => b.content!),
+    hiddenCount: blocks.length - visible.length,
   };
 }

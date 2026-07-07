@@ -153,9 +153,11 @@ export async function expandSnippetsForPublish(
     ),
   ];
   const sources = new Map<string, BlockContent[]>();
-  for (const id of snippetIds) {
-    const item = await getLibraryItem(client, id as LibraryItemId);
-    if (item && !item.archivedAt) sources.set(id, item.blocks);
+  const items = await Promise.all(
+    snippetIds.map((id) => getLibraryItem(client, id as LibraryItemId)),
+  );
+  for (const item of items) {
+    if (item && !item.archivedAt) sources.set(item.id, item.blocks);
   }
 
   const out: BlockContent[] = [];

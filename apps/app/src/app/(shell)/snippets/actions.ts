@@ -8,17 +8,10 @@ import {
   rollbackLibraryItem,
   setLibraryItemArchived,
 } from '@arther/db';
-import {
-  createLibraryItemSchema,
-  defaultBlockContent,
-  libraryItemIdSchema,
-  renameLibraryItemSchema,
-  type LibraryItemId,
-} from '@arther/types';
+import { createLibraryItemSchema, defaultBlockContent, isUuid, libraryItemIdSchema, renameLibraryItemSchema, type LibraryItemId } from '@arther/types';
 import { authorizeAction } from '../../../lib/authorize';
 import { reactToSnippetSourceChange } from './_lib/source-edit-reaction';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface SnippetActionResult {
   ok: boolean;
@@ -106,7 +99,7 @@ export async function rollbackSnippetAction(
   versionId: string,
 ): Promise<SnippetActionResult> {
   const idParsed = libraryItemIdSchema.safeParse(id);
-  if (!idParsed.success || !UUID_RE.test(versionId)) {
+  if (!idParsed.success || !isUuid(versionId)) {
     return { ok: false, error: 'Invalid version reference.' };
   }
 

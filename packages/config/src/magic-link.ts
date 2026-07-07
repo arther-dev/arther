@@ -31,6 +31,10 @@ export interface PortalSession {
 
 export const PORTAL_SESSION_TTL_SECONDS = 24 * 60 * 60;
 
+/** The session cookie name — one protocol constant shared by the minting route
+ *  (`/api/access`) and the verifying gated page. */
+export const PORTAL_ACCESS_COOKIE = 'arther_portal_access';
+
 /** `base64url(payload).hmacSHA256` — a stateless, tamper-evident session token. */
 export function signPortalSession(payload: PortalSession, secret: string): string {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');

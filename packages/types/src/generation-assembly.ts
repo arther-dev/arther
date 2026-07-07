@@ -167,6 +167,18 @@ function assembleContent(
   }
 }
 
+/**
+ * C4.5 — the whole-tree plain-text projection written to
+ * `published_snapshots.search_text` at publish (portal FTS). One implementation
+ * for the base publish, the variant publish, and snippet re-expansion.
+ */
+export function buildSearchText(blocks: readonly BlockContent[]): string {
+  return blocks
+    .map((c) => blockPlainText(c))
+    .filter((t) => t.trim().length > 0)
+    .join('\n');
+}
+
 /** Plain-text projection of a block (the FTS source written to `blocks.text_content`). */
 export function blockPlainText(content: BlockContent): string {
   switch (content.type) {

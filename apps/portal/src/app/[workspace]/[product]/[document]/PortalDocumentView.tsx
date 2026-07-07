@@ -9,12 +9,13 @@ import {
   type DocumentVariantIndex,
   type PortalDocument,
 } from '@arther/db';
+import { PortalMessage } from '../../../../components/PortalMessage';
 import { portalTag } from '../../../../lib/portal-cache';
 import { getPortalDb } from '../../../../lib/portal-db';
 import { ViewBeacon } from './ViewBeacon';
 import { VariantSwitcher } from './VariantSwitcher';
+import { isUuid } from '@arther/types';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const EMPTY_INDEX: DocumentVariantIndex = {
   documentId: '' as DocumentVariantIndex['documentId'],
@@ -36,36 +37,39 @@ export type Loaded =
  * V.9 — the document's published-variant index is loaded alongside so the variant
  * switcher renders on the base page too (where it doubles as the picker).
  */
+function loadDocumentImpl(
+  workspaceSlug: string,
+  productId: string,
+  documentSlug: string,
+  opts: { variantSlug?: string; version?: string },
+): Promise<Loaded> {
+  const { variantSlug, version } = opts;
+  return unstable_cache(
+    async (): Promise<Loaded> => {
+      const db = getPortalDb();
+      if (!db) return { state: 'unprovisioned' };
+      const workspace = await getPortalWorkspace(db, workspaceSlug);
+      if (!workspace || !isUuid(productId)) return { state: 'notfound' };
+      const coords = { workspaceId: workspace.id, productId, documentSlug };
+      const doc = variantSlug
+        ? await getPortalVariantDocument(db, { ...coords, variantSlug, version })
+        : await getPortalDocument(db, { ...coords, version });
+      if (!doc) return { state: 'notfound' };
+      const index = (await listDocumentPublishedVariants(db, coords)) ?? EMPTY_INDEX;
+      return { state: 'ok', doc, workspaceName: workspace.name, index };
+    },
+    ['portal-document', workspaceSlug, productId, documentSlug, variantSlug ?? 'base', version ?? 'latest'],
+    { revalidate: 600, tags: [portalTag(workspaceSlug)] },
+  )();
+}
+
 export function loadDocument(
   workspaceSlug: string,
   productId: string,
   documentSlug: string,
   version: string | undefined,
 ): Promise<Loaded> {
-  return unstable_cache(
-    async (): Promise<Loaded> => {
-      const db = getPortalDb();
-      if (!db) return { state: 'unprovisioned' };
-      const workspace = await getPortalWorkspace(db, workspaceSlug);
-      if (!workspace || !UUID_RE.test(productId)) return { state: 'notfound' };
-      const doc = await getPortalDocument(db, {
-        workspaceId: workspace.id,
-        productId,
-        documentSlug,
-        version,
-      });
-      if (!doc) return { state: 'notfound' };
-      const index =
-        (await listDocumentPublishedVariants(db, {
-          workspaceId: workspace.id,
-          productId,
-          documentSlug,
-        })) ?? EMPTY_INDEX;
-      return { state: 'ok', doc, workspaceName: workspace.name, index };
-    },
-    ['portal-document', workspaceSlug, productId, documentSlug, version ?? 'latest'],
-    { revalidate: 600, tags: [portalTag(workspaceSlug)] },
-  )();
+  return loadDocumentImpl(workspaceSlug, productId, documentSlug, { version });
 }
 
 /** V.9 — the same cached read, scoped to one variant (by slug). */
@@ -76,40 +80,7 @@ export function loadVariantDocument(
   variantSlug: string,
   version: string | undefined,
 ): Promise<Loaded> {
-  return unstable_cache(
-    async (): Promise<Loaded> => {
-      const db = getPortalDb();
-      if (!db) return { state: 'unprovisioned' };
-      const workspace = await getPortalWorkspace(db, workspaceSlug);
-      if (!workspace || !UUID_RE.test(productId)) return { state: 'notfound' };
-      const doc = await getPortalVariantDocument(db, {
-        workspaceId: workspace.id,
-        productId,
-        documentSlug,
-        variantSlug,
-        version,
-      });
-      if (!doc) return { state: 'notfound' };
-      const index =
-        (await listDocumentPublishedVariants(db, {
-          workspaceId: workspace.id,
-          productId,
-          documentSlug,
-        })) ?? EMPTY_INDEX;
-      return { state: 'ok', doc, workspaceName: workspace.name, index };
-    },
-    ['portal-variant-document', workspaceSlug, productId, documentSlug, variantSlug, version ?? 'latest'],
-    { revalidate: 600, tags: [portalTag(workspaceSlug)] },
-  )();
-}
-
-function Message({ title, body }: { title: string; body: string }) {
-  return (
-    <main id="main-content" tabIndex={-1} className="portal-shell">
-      <h1 className="portal-title">{title}</h1>
-      <p className="portal-empty">{body}</p>
-    </main>
-  );
+  return loadDocumentImpl(workspaceSlug, productId, documentSlug, { variantSlug, version });
 }
 
 /**
@@ -181,23 +152,34 @@ export async function PortalDocumentView({
   productId,
   documentSlug,
   version,
+  variantSlug,
 }: {
   workspaceSlug: string;
   productId: string;
   documentSlug: string;
   version?: string;
+  /** V.9 — set to render a variant's own frozen snapshot instead of the base. */
+  variantSlug?: string;
 }) {
-  const result = await loadDocument(workspaceSlug, productId, documentSlug, version);
+  const result = await loadDocumentImpl(workspaceSlug, productId, documentSlug, {
+    variantSlug,
+    version,
+  });
   if (result.state === 'unprovisioned') {
     return (
-      <Message
+      <PortalMessage
         title="Portal"
         body="Published documentation appears here once the workspace is provisioned."
       />
     );
   }
   if (result.state === 'notfound') {
-    return <Message title="Not found" body="This document isn’t published, or the link is wrong." />;
+    return (
+      <PortalMessage
+        title="Not found"
+        body={`This ${variantSlug ? 'variant' : 'document'} isn’t published, or the link is wrong.`}
+      />
+    );
   }
   return (
     <DocumentShell
@@ -206,7 +188,7 @@ export async function PortalDocumentView({
       documentSlug={documentSlug}
       version={version}
       result={result}
-      current={{ kind: 'base' }}
+      current={variantSlug ? { kind: 'variant', slug: variantSlug } : { kind: 'base' }}
     />
   );
 }
@@ -216,41 +198,12 @@ export async function PortalDocumentView({
  * the variant's own frozen snapshot (the variant's delta-resolved block tree +
  * manifest), with the same persistent switcher highlighting this variant.
  */
-export async function PortalVariantDocumentView({
-  workspaceSlug,
-  productId,
-  documentSlug,
-  variantSlug,
-  version,
-}: {
+export function PortalVariantDocumentView(props: {
   workspaceSlug: string;
   productId: string;
   documentSlug: string;
   variantSlug: string;
   version?: string;
 }) {
-  const result = await loadVariantDocument(workspaceSlug, productId, documentSlug, variantSlug, version);
-  if (result.state === 'unprovisioned') {
-    return (
-      <Message
-        title="Portal"
-        body="Published documentation appears here once the workspace is provisioned."
-      />
-    );
-  }
-  if (result.state === 'notfound') {
-    return (
-      <Message title="Not found" body="This variant isn’t published, or the link is wrong." />
-    );
-  }
-  return (
-    <DocumentShell
-      workspaceSlug={workspaceSlug}
-      productId={productId}
-      documentSlug={documentSlug}
-      version={version}
-      result={result}
-      current={{ kind: 'variant', slug: variantSlug }}
-    />
-  );
+  return PortalDocumentView(props);
 }

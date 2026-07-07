@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { publishVariantAction, unpublishVariantAction } from './lifecycle-actions';
+import { normalizePortalBaseUrl, portalVariantPath } from '@arther/types';
 
 export interface VariantPublishRow {
   id: string;
@@ -75,7 +76,7 @@ export function VariantPublishPanel({
         {variants.map((v) => {
           const busy = pending && busyId === v.id;
           const portalUrl = portalBase
-            ? `${portalBase.replace(/\/$/, '')}/${workspaceSlug}/${productId}/${documentSlug}/var/${v.slug}`
+            ? `${normalizePortalBaseUrl(portalBase)}${portalVariantPath(workspaceSlug, productId, documentSlug, v.slug)}`
             : null;
           return (
             <li key={v.id} className="specs-form--row" style={{ alignItems: 'center', gap: 12 }}>

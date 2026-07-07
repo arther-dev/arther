@@ -1,29 +1,17 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import type { SupabaseClient } from '@supabase/supabase-js';
-import { createCanDo } from '@arther/authz';
 import {
   createServiceClient,
   DbRuleError,
   dispatchNotification,
-  getActiveWorkspace,
-  getDocument,
-  membershipLookupFor,
   overrideApproval,
-  recordAnalyticsEvent,
   recordApproval,
+  recordDocumentStateChange,
+  type DocumentRow,
 } from '@arther/db';
-import {
-  overrideApprovalSchema,
-  recordApprovalSchema,
-  type ApprovalRoleId,
-  type DocumentId,
-  type DocumentRevisionId,
-  type UserId,
-  type WorkspaceId,
-} from '@arther/types';
-import { getSupabaseServer } from '../../../../lib/supabase/server';
+import { isUuid, overrideApprovalSchema, recordApprovalSchema, type ApprovalRoleId, type DocumentId, type DocumentRevisionId, type UserId, type WorkspaceId } from '@arther/types';
+import { authorizeDocumentAction } from '../../../../lib/authorize';
 
 /**
  * C3.5 / C9.6 — after an approval outcome (spec §9.2: a reached Approved state, or
@@ -34,12 +22,11 @@ import { getSupabaseServer } from '../../../../lib/supabase/server';
  * owner is the actor (you don't notify yourself).
  */
 async function notifyApprovalOutcome(
-  supabase: SupabaseClient,
   workspaceId: WorkspaceId,
-  documentId: string,
+  document: DocumentRow,
   state: string,
   action: string,
-  actorId: string,
+  actorId: UserId,
 ): Promise<void> {
   const eventType =
     state === 'approved'
@@ -49,28 +36,28 @@ async function notifyApprovalOutcome(
         : null;
   if (!eventType) return;
   try {
-    const service = createServiceClient();
-    const doc = await getDocument(supabase, documentId as DocumentId);
-    await recordAnalyticsEvent(service, { workspaceId }, {
-      eventType: 'document_state_changed',
-      actorUserId: actorId as UserId,
-      documentId: documentId as DocumentId,
-      payload: { via: 'approval', action, to: state },
-    });
-    if (doc?.owner_id && doc.owner_id !== actorId) {
-      await dispatchNotification(service, {
+    await Promise.all([
+      recordDocumentStateChange({
         workspaceId,
-        recipientIds: [doc.owner_id],
-        eventType,
-        payload: { documentId, documentTitle: doc.title },
-      });
-    }
+        documentId: document.id as DocumentId,
+        actorUserId: actorId,
+        action,
+        to: state,
+        via: 'approval',
+      }),
+      document.owner_id && document.owner_id !== actorId
+        ? dispatchNotification(createServiceClient(), {
+            workspaceId,
+            recipientIds: [document.owner_id],
+            eventType,
+            payload: { documentId: document.id, documentTitle: document.title },
+          })
+        : Promise.resolve(),
+    ]);
   } catch {
     // ignore — metering and notifications are best-effort
   }
 }
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface ApprovalResult {
   ok: boolean;
@@ -91,34 +78,25 @@ export async function recordApprovalAction(
   revisionId: string,
   input: unknown,
 ): Promise<ApprovalResult> {
-  if (!UUID_RE.test(documentId) || !UUID_RE.test(revisionId)) {
-    return { ok: false, error: 'Invalid document.' };
-  }
+  if (!isUuid(revisionId)) return { ok: false, error: 'Invalid document.' };
   const parsed = recordApprovalSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]!.message };
 
-  const supabase = await getSupabaseServer();
-  if (!supabase) return { ok: false, error: 'Not configured in this environment yet.' };
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { ok: false, error: 'Not signed in.' };
-  const workspace = await getActiveWorkspace(supabase);
-  if (!workspace) return { ok: false, error: 'No workspace yet.' };
-
-  const canDo = createCanDo(membershipLookupFor(supabase));
-  if (!(await canDo({ id: user.id as UserId }, 'doc.approve', { workspaceId: workspace.id }))) {
-    return { ok: false, error: 'You can’t review documents in this workspace.' };
-  }
+  const auth = await authorizeDocumentAction(
+    documentId,
+    'doc.approve',
+    'You can’t review documents in this workspace.',
+  );
+  if ('error' in auth) return { ok: false, error: auth.error };
 
   try {
-    const state = await recordApproval(supabase, {
+    const state = await recordApproval(auth.supabase, {
       revisionId: revisionId as DocumentRevisionId,
       roleId: parsed.data.roleId as ApprovalRoleId,
       action: parsed.data.action,
       reason: parsed.data.reason ?? null,
     });
-    await notifyApprovalOutcome(supabase, workspace.id, documentId, state, parsed.data.action, user.id);
+    await notifyApprovalOutcome(auth.workspace.id, auth.document, state, parsed.data.action, auth.userId);
     revalidatePath(`/documents/${documentId}`);
     revalidatePath(`/documents/${documentId}/edit`);
     return { ok: true, state };
@@ -140,34 +118,21 @@ export async function overrideApprovalAction(
   revisionId: string,
   input: unknown,
 ): Promise<ApprovalResult> {
-  if (!UUID_RE.test(documentId) || !UUID_RE.test(revisionId)) {
-    return { ok: false, error: 'Invalid document.' };
-  }
+  if (!isUuid(revisionId)) return { ok: false, error: 'Invalid document.' };
   const parsed = overrideApprovalSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]!.message };
 
-  const supabase = await getSupabaseServer();
-  if (!supabase) return { ok: false, error: 'Not configured in this environment yet.' };
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { ok: false, error: 'Not signed in.' };
-  const workspace = await getActiveWorkspace(supabase);
-  if (!workspace) return { ok: false, error: 'No workspace yet.' };
-
-  const canDo = createCanDo(membershipLookupFor(supabase));
-  if (!(await canDo({ id: user.id as UserId }, 'doc.submit', { workspaceId: workspace.id }))) {
-    return { ok: false, error: 'You can’t override approvals.' };
-  }
+  const auth = await authorizeDocumentAction(documentId, 'doc.submit', 'You can’t override approvals.');
+  if ('error' in auth) return { ok: false, error: auth.error };
 
   try {
-    const state = await overrideApproval(supabase, {
+    const state = await overrideApproval(auth.supabase, {
       revisionId: revisionId as DocumentRevisionId,
       roleId: parsed.data.roleId as ApprovalRoleId,
       reason: parsed.data.reason,
     });
     // An override can only complete approval (never rejects); 'override' isn't a reject.
-    await notifyApprovalOutcome(supabase, workspace.id, documentId, state, 'override', user.id);
+    await notifyApprovalOutcome(auth.workspace.id, auth.document, state, 'override', auth.userId);
     revalidatePath(`/documents/${documentId}`);
     revalidatePath(`/documents/${documentId}/edit`);
     return { ok: true, state };

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isTextAnchorValid } from '@arther/types';
+import { embedOne } from './postgrest';
 import type {
   CommentAnchorType,
   CommentThreadStatus,
@@ -35,7 +36,6 @@ export interface CommentView {
   body: string;
   parentCommentId: string | null;
   createdAt: string;
-  editedAt: string | null;
 }
 
 export interface CommentThreadView {
@@ -47,15 +47,9 @@ export interface CommentThreadView {
   status: CommentThreadStatus;
   createdBy: string | null;
   createdAt: string;
-  resolvedAt: string | null;
   /** C2.4 — the source thread when this was carried forward; null = native. */
   inheritedFromThreadId: string | null;
   comments: CommentView[];
-}
-
-function one<T>(v: T | T[] | null | undefined): T | null {
-  if (v == null) return null;
-  return Array.isArray(v) ? (v[0] ?? null) : v;
 }
 
 /** C2.1 — start a thread on a block with its first comment. */
@@ -141,31 +135,20 @@ export async function addCommentReply(
   return { commentId: data.id as string };
 }
 
-export interface CommentThreadMeta {
-  workspaceId: WorkspaceId;
-  revisionId: DocumentRevisionId;
-  createdBy: string | null;
-  status: CommentThreadStatus;
-}
-
-/** Thread fields needed to authorize resolve/reopen (the §7.4 rule runs in the app). */
+/** The thread field needed to authorize resolve/reopen (the §7.4 rule runs in
+ *  the app); open/resolved state is enforced by the guarded UPDATEs below. */
 export async function getCommentThreadMeta(
   client: SupabaseClient,
   threadId: string,
-): Promise<CommentThreadMeta | null> {
+): Promise<{ createdBy: string | null } | null> {
   const { data, error } = await client
     .from('comment_threads')
-    .select('workspace_id, revision_id, created_by, status')
+    .select('created_by')
     .eq('id', threadId)
     .maybeSingle();
   if (error) throw new Error(`getCommentThreadMeta: ${error.message}`);
   if (!data) return null;
-  return {
-    workspaceId: data.workspace_id as WorkspaceId,
-    revisionId: data.revision_id as DocumentRevisionId,
-    createdBy: (data.created_by as string | null) ?? null,
-    status: data.status as CommentThreadStatus,
-  };
+  return { createdBy: (data.created_by as string | null) ?? null };
 }
 
 /** C2.2 — resolve a thread (collapses + records who/when). Open → resolved only. */
@@ -265,7 +248,7 @@ export async function listCommentThreads(
   const { data: threads, error } = await client
     .from('comment_threads')
     .select(
-      'id, block_id, anchor_type, text_anchor, status, created_by, created_at, resolved_at, inherited_from_thread_id',
+      'id, block_id, anchor_type, text_anchor, status, created_by, created_at, inherited_from_thread_id',
     )
     .eq('revision_id', revisionId)
     .order('created_at', { ascending: true });
@@ -276,14 +259,14 @@ export async function listCommentThreads(
   const ids = threadRows.map((t) => t.id as string);
   const { data: comments, error: cErr } = await client
     .from('comments')
-    .select('id, thread_id, author_id, parent_comment_id, body, created_at, edited_at, author:author_id(name, email)')
+    .select('id, thread_id, author_id, parent_comment_id, body, created_at, author:author_id(name, email)')
     .in('thread_id', ids)
     .order('created_at', { ascending: true });
   if (cErr) throw new Error(`listCommentThreads.comments: ${cErr.message}`);
 
   const byThread = new Map<string, CommentView[]>();
   for (const row of (comments ?? []) as Array<Record<string, unknown>>) {
-    const author = one(row.author as { name: string | null; email: string } | null);
+    const author = embedOne(row.author as { name: string | null; email: string } | null);
     const view: CommentView = {
       id: row.id as string,
       authorId: (row.author_id as string | null) ?? null,
@@ -291,7 +274,6 @@ export async function listCommentThreads(
       body: row.body as string,
       parentCommentId: (row.parent_comment_id as string | null) ?? null,
       createdAt: row.created_at as string,
-      editedAt: (row.edited_at as string | null) ?? null,
     };
     const list = byThread.get(row.thread_id as string) ?? [];
     list.push(view);
@@ -306,7 +288,6 @@ export async function listCommentThreads(
     status: t.status as CommentThreadStatus,
     createdBy: (t.created_by as string | null) ?? null,
     createdAt: t.created_at as string,
-    resolvedAt: (t.resolved_at as string | null) ?? null,
     inheritedFromThreadId: (t.inherited_from_thread_id as string | null) ?? null,
     comments: byThread.get(t.id as string) ?? [],
   }));
@@ -352,64 +333,66 @@ export async function carryForwardComments(
     byThread.set(row.thread_id as string, list);
   }
 
-  let carried = 0;
+  // Three batched statements total (threads, roots, replies) instead of 2-3
+  // round trips per thread: ids are generated client-side so the copies can be
+  // assembled up front (the fork action this runs inside is user-facing).
+  const threadInserts: Array<Record<string, unknown>> = [];
+  const rootInserts: Array<Record<string, unknown>> = [];
+  const replyInserts: Array<Record<string, unknown>> = [];
   for (const t of sourceThreads) {
     const newBlockId = input.blockIdMap.get(t.block_id as string);
     if (!newBlockId) continue; // block absent in the fork (shouldn't happen) — skip
 
-    const { data: nt, error: te } = await client
-      .from('comment_threads')
-      .insert({
-        workspace_id: input.workspaceId,
-        revision_id: input.toRevisionId,
-        block_id: newBlockId,
-        anchor_type: t.anchor_type,
-        text_anchor: t.text_anchor ?? null,
-        created_by: t.created_by,
-        inherited_from_thread_id: t.id,
-      })
-      .select('id')
-      .single();
-    if (te) throw new Error(`carryForwardComments.thread: ${te.message}`);
-    const newThreadId = nt.id as string;
+    const newThreadId = crypto.randomUUID();
+    threadInserts.push({
+      id: newThreadId,
+      workspace_id: input.workspaceId,
+      revision_id: input.toRevisionId,
+      block_id: newBlockId,
+      anchor_type: t.anchor_type,
+      text_anchor: t.text_anchor ?? null,
+      created_by: t.created_by,
+      inherited_from_thread_id: t.id,
+    });
 
     const threadComments = byThread.get(t.id as string) ?? [];
     const root = threadComments.find((c) => c.parent_comment_id == null);
-    if (!root) {
-      carried += 1;
-      continue; // a thread with no root comment — copy the (empty) thread only
-    }
-    const { data: nr, error: re } = await client
-      .from('comments')
-      .insert({
+    if (!root) continue; // a thread with no root comment — copy the (empty) thread only
+
+    const newRootId = crypto.randomUUID();
+    rootInserts.push({
+      id: newRootId,
+      workspace_id: input.workspaceId,
+      thread_id: newThreadId,
+      parent_comment_id: null,
+      author_id: root.author_id,
+      body: root.body,
+      created_at: root.created_at,
+    });
+    for (const reply of threadComments.filter((c) => c.parent_comment_id != null)) {
+      replyInserts.push({
         workspace_id: input.workspaceId,
         thread_id: newThreadId,
-        parent_comment_id: null,
-        author_id: root.author_id,
-        body: root.body,
-        created_at: root.created_at,
-      })
-      .select('id')
-      .single();
-    if (re) throw new Error(`carryForwardComments.root: ${re.message}`);
-
-    const replies = threadComments.filter((c) => c.parent_comment_id != null);
-    if (replies.length > 0) {
-      const { error: rpe } = await client.from('comments').insert(
-        replies.map((reply) => ({
-          workspace_id: input.workspaceId,
-          thread_id: newThreadId,
-          parent_comment_id: nr.id as string,
-          author_id: reply.author_id,
-          body: reply.body,
-          created_at: reply.created_at,
-        })),
-      );
-      if (rpe) throw new Error(`carryForwardComments.replies: ${rpe.message}`);
+        parent_comment_id: newRootId,
+        author_id: reply.author_id,
+        body: reply.body,
+        created_at: reply.created_at,
+      });
     }
-    carried += 1;
   }
-  return carried;
+  if (threadInserts.length === 0) return 0;
+
+  const { error: te } = await client.from('comment_threads').insert(threadInserts);
+  if (te) throw new Error(`carryForwardComments.thread: ${te.message}`);
+  if (rootInserts.length > 0) {
+    const { error: re } = await client.from('comments').insert(rootInserts);
+    if (re) throw new Error(`carryForwardComments.root: ${re.message}`);
+  }
+  if (replyInserts.length > 0) {
+    const { error: rpe } = await client.from('comments').insert(replyInserts);
+    if (rpe) throw new Error(`carryForwardComments.replies: ${rpe.message}`);
+  }
+  return threadInserts.length;
 }
 
 /** C3.5 — distinct comment authors on a revision (recipients for `document_published`). */

@@ -1,6 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  resolveTransition,
   type DocumentId,
   type DocumentRevisionId,
   type DocumentState,
@@ -42,6 +41,8 @@ export async function transitionDocumentRevision(
   input: {
     revisionId: DocumentRevisionId;
     from: DocumentState;
+    /** The resolved destination state — the caller already ran `resolveTransition`. */
+    to: DocumentState;
     action: DocumentTransitionAction;
     userId: UserId;
     reviewBrief?: string | null;
@@ -50,13 +51,8 @@ export async function transitionDocumentRevision(
     reviewCycle?: number;
   },
 ): Promise<TransitionOutcome> {
-  const transition = resolveTransition(input.action, input.from);
-  if (!transition) {
-    throw new Error(`transitionDocumentRevision: no "${input.action}" transition from "${input.from}"`);
-  }
-
   const update: Record<string, unknown> = {
-    state: transition.to,
+    state: input.to,
     updated_by: input.userId,
   };
   if (input.action === 'submit_for_review') {
@@ -65,10 +61,10 @@ export async function transitionDocumentRevision(
   }
   // Entering Review (submit or pull-back-to-review) starts a fresh approval
   // cycle, so any approvals collected before are reset by scoping (C1).
-  if (transition.to === 'review' && input.reviewCycle !== undefined) {
+  if (input.to === 'review' && input.reviewCycle !== undefined) {
     update.review_cycle = input.reviewCycle;
   }
-  if (transition.to === 'published') {
+  if (input.to === 'published') {
     update.published_at = new Date().toISOString();
     update.published_by = input.userId;
   }
@@ -136,13 +132,17 @@ export async function createDocumentRevision(
   if (revErr) throw new Error(`createDocumentRevision.revision: ${revErr.message}`);
   const revision = revData as DocumentRevisionRow;
 
-  // 3. Clone the source blocks (fresh ids), tracking old → new for the references.
+  // 3. Clone the source blocks (fresh ids generated client-side so the old→new
+  // map exists up front), in ONE batched insert — this is a user-facing action
+  // and a per-block round trip made a 100-block fork cost 100 serial requests.
   const sourceBlocks = await loadRevisionBlocks(client, input.fromRevisionId);
   const idMap = new Map<string, string>();
-  for (const b of sourceBlocks) {
-    const { data: nb, error: be } = await client
-      .from('blocks')
-      .insert({
+  if (sourceBlocks.length > 0) {
+    const rows = sourceBlocks.map((b) => {
+      const id = crypto.randomUUID();
+      idMap.set(b.id, id);
+      return {
+        id,
         workspace_id: input.workspaceId,
         document_id: input.documentId,
         revision_id: revision.id,
@@ -153,11 +153,10 @@ export async function createDocumentRevision(
         degradation: b.degradation,
         text_content: b.text_content,
         created_by: input.userId,
-      })
-      .select('id')
-      .single();
+      };
+    });
+    const { error: be } = await client.from('blocks').insert(rows);
     if (be) throw new Error(`createDocumentRevision.block: ${be.message}`);
-    idMap.set(b.id, nb.id as string);
   }
 
   // 4. Clone the reference rows, remapped onto the new block ids.

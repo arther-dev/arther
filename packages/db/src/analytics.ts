@@ -1,6 +1,22 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { DocumentId, UserId, WorkspaceId } from '@arther/types';
+import { createServiceClient } from './client';
 import { scopedServiceQuery, type WorkspaceScope } from './guard';
+
+/** The one append into the 0011 envelope both event families share. */
+async function insertAnalyticsEvent(
+  service: SupabaseClient,
+  scope: WorkspaceScope,
+  label: string,
+  row: Record<string, unknown>,
+): Promise<void> {
+  await scopedServiceQuery(scope, async ({ workspaceId }) => {
+    const { error } = await service
+      .from('analytics_events')
+      .insert({ workspace_id: workspaceId, ...row });
+    if (error) throw new Error(`${label}: ${error.message}`);
+  });
+}
 
 /**
  * G8.2 — the workspace analytics events the app emits (the 0011 `analytics_events`
@@ -33,16 +49,48 @@ export async function recordAnalyticsEvent(
   scope: WorkspaceScope,
   event: AnalyticsEvent,
 ): Promise<void> {
-  await scopedServiceQuery(scope, async ({ workspaceId }) => {
-    const { error } = await service.from('analytics_events').insert({
-      workspace_id: workspaceId,
-      event_type: event.eventType,
-      actor_user_id: event.actorUserId ?? null,
-      document_id: event.documentId ?? null,
-      payload: event.payload ?? {},
-    });
-    if (error) throw new Error(`recordAnalyticsEvent: ${error.message}`);
+  await insertAnalyticsEvent(service, scope, 'recordAnalyticsEvent', {
+    event_type: event.eventType,
+    actor_user_id: event.actorUserId ?? null,
+    document_id: event.documentId ?? null,
+    payload: event.payload ?? {},
   });
+}
+
+/**
+ * C9.6 — append a `document_state_changed` event (service-role, best-effort:
+ * metering never fails the user action). One implementation + one payload shape
+ * for every lifecycle/approval call site.
+ */
+export async function recordDocumentStateChange(input: {
+  workspaceId: WorkspaceId;
+  documentId: DocumentId;
+  actorUserId: UserId;
+  action: string;
+  from?: string;
+  to?: string;
+  /** Set when the transition was driven by an approval decision, not the owner. */
+  via?: 'approval';
+}): Promise<void> {
+  try {
+    await recordAnalyticsEvent(
+      createServiceClient(),
+      { workspaceId: input.workspaceId },
+      {
+        eventType: 'document_state_changed',
+        actorUserId: input.actorUserId,
+        documentId: input.documentId,
+        payload: {
+          action: input.action,
+          ...(input.from !== undefined ? { from: input.from } : {}),
+          ...(input.to !== undefined ? { to: input.to } : {}),
+          ...(input.via !== undefined ? { via: input.via } : {}),
+        },
+      },
+    );
+  } catch {
+    // ignore — metering never fails the action
+  }
 }
 
 /**
@@ -68,16 +116,12 @@ export async function recordPortalEvent(
   scope: WorkspaceScope,
   event: PortalAnalyticsEvent,
 ): Promise<void> {
-  await scopedServiceQuery(scope, async ({ workspaceId }) => {
-    const { error } = await service.from('analytics_events').insert({
-      workspace_id: workspaceId,
-      event_type: event.eventType,
-      document_id: event.documentId ?? null,
-      session_id: event.sessionId ?? null,
-      magic_link_id: event.magicLinkId ?? null,
-      payload: event.payload ?? {},
-    });
-    if (error) throw new Error(`recordPortalEvent: ${error.message}`);
+  await insertAnalyticsEvent(service, scope, 'recordPortalEvent', {
+    event_type: event.eventType,
+    document_id: event.documentId ?? null,
+    session_id: event.sessionId ?? null,
+    magic_link_id: event.magicLinkId ?? null,
+    payload: event.payload ?? {},
   });
 }
 

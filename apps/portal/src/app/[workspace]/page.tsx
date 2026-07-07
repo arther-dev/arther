@@ -5,8 +5,11 @@ import {
   listPortalPublishedDocuments,
   type PortalDocumentListing,
 } from '@arther/db';
+import { PortalMessage } from '../../components/PortalMessage';
+import { PortalSearchForm } from '../../components/PortalSearchForm';
 import { portalTag } from '../../lib/portal-cache';
 import { getPortalDb } from '../../lib/portal-db';
+import { documentPath } from '../../lib/portal-url';
 
 // C6.5 — the library is CDN-cached (ISR) and busted on publish (revalidate tag).
 // `generateStaticParams` returning `[]` prebuilds nothing (tenants are open-ended)
@@ -52,21 +55,14 @@ export default async function WorkspaceHome({
 
   if (result.state === 'unprovisioned') {
     return (
-      <main id="main-content" tabIndex={-1} className="portal-shell">
-        <h1 className="portal-title">Portal</h1>
-        <p className="portal-empty">
-          Published documentation appears here once the workspace is provisioned.
-        </p>
-      </main>
+      <PortalMessage
+        title="Portal"
+        body="Published documentation appears here once the workspace is provisioned."
+      />
     );
   }
   if (result.state === 'notfound') {
-    return (
-      <main id="main-content" tabIndex={-1} className="portal-shell">
-        <h1 className="portal-title">Not found</h1>
-        <p className="portal-empty">No portal is published at this address.</p>
-      </main>
-    );
+    return <PortalMessage title="Not found" body="No portal is published at this address." />;
   }
 
   const { name, documents } = result;
@@ -76,25 +72,14 @@ export default async function WorkspaceHome({
         <p className="portal-header__eyebrow">Documentation</p>
         <h1 className="portal-title">{name}</h1>
       </header>
-      <form className="portal-search" action={`/${workspaceSlug}/search`} method="get">
-        <input
-          className="portal-search__input"
-          type="search"
-          name="q"
-          placeholder="Search published documentation"
-          aria-label="Search published documentation"
-        />
-        <button className="portal-search__button" type="submit">
-          Search
-        </button>
-      </form>
+      <PortalSearchForm workspaceSlug={workspaceSlug} />
       {documents.length === 0 ? (
         <p className="portal-empty">No documents have been published yet.</p>
       ) : (
         <ul className="portal-doc-list">
           {documents.map((d) => (
             <li key={d.documentId}>
-              <Link href={`/${workspaceSlug}/${d.productId}/${d.documentSlug}`}>
+              <Link href={documentPath(workspaceSlug, d.productId, d.documentSlug)}>
                 <span>
                   <strong>{d.title}</strong>
                   <br />

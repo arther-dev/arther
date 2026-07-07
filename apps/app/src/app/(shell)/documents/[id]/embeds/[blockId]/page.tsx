@@ -1,12 +1,11 @@
 import Link from 'next/link';
 import { getActiveWorkspace, getDocument, getSnippetEmbedContent } from '@arther/db';
-import { canManageDocumentLifecycle, type DocumentId } from '@arther/types';
+import { canManageDocumentLifecycle, isUuid, type DocumentId } from '@arther/types';
 import { AppShell, EmptyState } from '@arther/ui';
 import { getSupabaseServer } from '../../../../../../lib/supabase/server';
 import { LibraryItemEditor } from '../../../../snippets/[id]/edit/LibraryItemEditor';
 import { overrideSnippetEmbedAction } from '../actions';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * R.3 — override a snippet embed for this document (§5.4). The current effective
@@ -33,7 +32,7 @@ export default async function OverrideEmbedPage({
   }
 
   const workspace = await getActiveWorkspace(supabase);
-  const document = workspace && UUID_RE.test(id) ? await getDocument(supabase, id as DocumentId) : null;
+  const document = workspace && isUuid(id) ? await getDocument(supabase, id as DocumentId) : null;
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -46,7 +45,7 @@ export default async function OverrideEmbedPage({
       userId: user.id,
       role: workspace.role,
     });
-  const embed = canManage && UUID_RE.test(blockId) ? await getSnippetEmbedContent(supabase, blockId) : null;
+  const embed = canManage && isUuid(blockId) ? await getSnippetEmbedContent(supabase, blockId) : null;
 
   if (!document || !canManage || !embed) {
     return (
